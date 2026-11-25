@@ -37,6 +37,8 @@ constexpr uint64_t kHrSeekReply = 103;
 // One id per preview seek, so a late reply of an earlier hold's preview is
 // never taken for the current one's.
 constexpr uint64_t kPreviewReplyBase = uint64_t{1} << 40;
+// An end of file this far before the file's length is a halt at a stop.
+constexpr double kStopEndMarginSeconds = 1.0;
 // The released app keeps hr-seek at absolute outside a scrub
 // (MPVPlayerService.swift:3079); libmpv's own default differs.
 constexpr const char *kNormalHrSeek = "absolute";
@@ -361,7 +363,14 @@ void MpvVideoItem::setSource(const QUrl &source)
     // before the re-arm so no observer ever sees the new latch beside the
     // old clock. Resume state is unaffected: loadCurrentSource below prefers
     // the session's start position for a new source, and same-source surface
-    // reloads never pass through here.
+    // reloads never pass through here. The length goes with it, first: the
+    // position reset below is reported to the new session at once, and the
+    // old file's length beside it would describe a file that is not playing
+    // (a branching film is recognised by its length).
+    if (!qFuzzyIsNull(m_duration)) {
+        m_duration = 0.0;
+        emit durationChanged();
+    }
     if (!qFuzzyCompare(m_position, 0.0)) {
         m_position = 0.0;
         emit positionChanged();
@@ -380,6 +389,7 @@ void MpvVideoItem::setSource(const QUrl &source)
     // The controls are cleared once for this source, not again when its
     // surface arrives: a pause pressed before any file loaded must stay.
     m_resetControlsPending = true;
+    m_stopUsed = m_stopPosition > 0.0;
     emit sourceChanged();
     loadCurrentSource();
 }
@@ -555,6 +565,7 @@ void MpvVideoItem::stop()
     // for a live load.
     m_issuedLoadEntry = -1;
     m_restoreSubtitleId = 0;
+    m_stopUsed = m_stopPosition > 0.0;
     setTrackListValue(QByteArray());
     setAudioTrackIdValue(0);
     setSubtitleTrackIdValue(0);
@@ -1360,6 +1371,14 @@ void MpvVideoItem::applyEvent(mpv_event *event)
                 // the failed player on screen behind its failure card, and
                 // PlayerScreen.qml's onPlaybackEnded answers only the
                 // ordinary end.
+                // A halt at a stop is not the end of the film: the file has
+                // further to go, and a seek plays on from there.
+                if (m_stopUsed && m_duration > 0.0 && m_position < m_duration - kStopEndMarginSeconds) {
+                    if (!m_failed) {
+                        emit stopReached();
+                    }
+                    break;
+                }
                 if (!m_endReported && !m_failed) {
                     m_endReported = true;
                     emit playbackEnded();
@@ -1627,6 +1646,9 @@ void MpvVideoItem::loadCurrentSource()
         mpv_set_property_string(m_core.get(), "aid", audio.constData());
         mpv_set_property_string(m_core.get(), "sid", subtitle.constData());
     }
+    // libmpv's `end` is a global option that would carry into the next file,
+    // so every load states the stop that belongs to it.
+    applyStopPosition();
     const QByteArray path = m_source.toLocalFile().toUtf8();
     const char *command[] = {"loadfile", path.constData(), "replace", nullptr};
     mpv_node loaded{};
@@ -1876,6 +1898,45 @@ void MpvVideoItem::setDurationValue(double value)
     }
     m_duration = value;
     emit durationChanged();
+}
+
+
+double MpvVideoItem::stopPosition() const
+{
+    return m_stopPosition;
+}
+
+void MpvVideoItem::setStopPosition(double seconds)
+{
+    const double next = std::isfinite(seconds) && seconds > 0.0 ? seconds : 0.0;
+    if (qFuzzyCompare(1.0 + next, 1.0 + m_stopPosition)) {
+        return;
+    }
+    m_stopPosition = next;
+    if (next > 0.0) {
+        m_stopUsed = true;
+    }
+    applyStopPosition();
+    emit stopPositionChanged();
+}
+
+void MpvVideoItem::applyStopPosition()
+{
+    if (!m_core) {
+        return;
+    }
+    const QByteArray end = m_stopPosition > 0.0 ? QByteArray::number(m_stopPosition, 'f', 3)
+                                                : QByteArrayLiteral("none");
+    const int result = mpv_set_property_string(m_core.get(), "end", end.constData());
+    if (result < 0) {
+        qCWarning(logPlayback) << "could not set the stop:" << mpvErrorText(result);
+    }
+    // Halting at a stop must not pause the film: the seek that follows plays
+    // on at once. It stays that way for the rest of the file: turned back on
+    // while the file is halted, libmpv would pause it there and the seek
+    // would land paused. Any other file still pauses at its end, as it
+    // always has.
+    mpv_set_property_string(m_core.get(), "keep-open-pause", m_stopUsed ? "no" : "yes");
 }
 
 #include "MpvVideoItem.moc"

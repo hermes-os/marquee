@@ -112,6 +112,14 @@ class MpvVideoItem : public QQuickFramebufferObject
     /// the hold began: only the landing is ever a position the session may
     /// store.
     Q_PROPERTY(bool scrubbing READ scrubbing NOTIFY scrubbingChanged)
+    /// Where playback halts, in seconds into the file, 0 for nowhere. A
+    /// branching film stops on the last frame of a segment the story does
+    /// not continue straight on from, so no frame of the next segment in the
+    /// file shows before the seek to the one the story goes to. libmpv's
+    /// `end` does the halting, so it is exact to the frame. Reaching it
+    /// reports `stopReached`, never `playbackEnded`, and the file plays on
+    /// from wherever it is sought to next.
+    Q_PROPERTY(double stopPosition READ stopPosition WRITE setStopPosition NOTIFY stopPositionChanged)
 
 public:
     explicit MpvVideoItem(QQuickItem *parent = nullptr);
@@ -233,6 +241,8 @@ public:
     Q_INVOKABLE bool finishScrub(double seconds);
     Q_INVOKABLE void cancelScrub();
     [[nodiscard]] bool scrubbing() const;
+    [[nodiscard]] double stopPosition() const;
+    void setStopPosition(double seconds);
     /// How many preview seeks have been handed to libmpv, so a test can show
     /// that a flood of previews is coalesced. Test-only, like the others.
     [[nodiscard]] int previewSeeksIssuedForTest() const;
@@ -277,6 +287,9 @@ signals:
     void mutedChanged();
     void speedChanged();
     void scrubbingChanged();
+    void stopPositionChanged();
+    /// Playback halted at `stopPosition`.
+    void stopReached();
 
 private slots:
     void drainEvents();
@@ -379,6 +392,7 @@ private:
     void addSidecarSubtitles();
     void applySubtitleScale();
     void resetPlaybackControls();
+    void applyStopPosition();
     // The scrub helpers: all asynchronous, so the GUI thread never waits on
     // libmpv's core thread.
     void setHrSeek(const char *value);
@@ -491,6 +505,11 @@ private:
     // proof, so a reload that itself fails still reports genuine.
     bool m_playedBeforeReload{false};
     QString m_errorMessage;
+    double m_stopPosition{0.0};
+    // A stop was set for the file loaded now: an end of file well before its
+    // length is then a halt at a stop, even one cleared since it was reached,
+    // and the file no longer pauses at a halt.
+    bool m_stopUsed{false};
 
     // Scrub state. `m_scrubHolding` runs from beginScrub to the end of the
     // hold; `m_scrubSettling` from then until libmpv confirms the exact seek

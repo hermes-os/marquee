@@ -1251,6 +1251,101 @@ private slots:
         AppPaths::clearRuntimeRoot();
     }
 
+    // A branching film leaves a segment for one elsewhere in the file: the
+    // file halts on the last frame before the segment's end (libmpv's `end`)
+    // and the seek to the next segment shows its first frame and nothing
+    // before it. Neither the halt nor the jump is the end of the film, and a
+    // stop taken away lets the file play to its real end, which is.
+    void aStopHaltsBeforeTheNextSegmentAndTheJumpLandsOnItsFirstFrame()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty()) {
+            QSKIP("ffmpeg is not installed, so the test clip cannot be made");
+        }
+        QTemporaryDir runtimeRoot;
+        AppPaths::setRuntimeRoot(runtimeRoot.path());
+        const auto restorePaths = qScopeGuard([] { AppPaths::clearRuntimeRoot(); });
+        // 24 fps with a keyframe every two seconds: the jump lands between
+        // keyframes, as a segment start does in a real film.
+        const QString clip = runtimeRoot.filePath(QStringLiteral("segments.mp4"));
+        QVERIFY(writeLongKeyframeIntervalClip(clip, 20));
+
+        QQuickWindow window;
+        window.resize(640, 480);
+        auto *video = new MpvVideoItem(window.contentItem());
+        video->setWidth(640);
+        video->setHeight(480);
+        window.show();
+        if (!rendersWithOpenGl(&window)) {
+            QSKIP("Scene graph is not running on OpenGL; the libmpv render path cannot run");
+        }
+        video->useNullAudioOutputForTest();
+        QSignalSpy stops(video, &MpvVideoItem::stopReached);
+        QSignalSpy ended(video, &MpvVideoItem::playbackEnded);
+        QList<double> shown;
+        connect(video, &MpvVideoItem::positionChanged, this,
+                [&] { shown.append(video->position()); });
+
+        // The first "segment" ends at 3 s.
+        video->setStopPosition(3.0);
+        video->setSource(QUrl::fromLocalFile(clip));
+        QVERIFY2(!renderUntil(&window, video, [&](const QImage &) {
+                     return stops.count() > 0;
+                 }).isNull(),
+                 "The file never halted at its stop");
+        QCOMPARE(video->propertyForTest(QStringLiteral("end")), QStringLiteral("3"));
+        const double lastBeforeStop = *std::max_element(shown.cbegin(), shown.cend());
+        QVERIFY2(lastBeforeStop < 3.0 && lastBeforeStop > 3.0 - 2.0 / 24.0,
+                 qPrintable(QStringLiteral("The last frame shown was at %1").arg(lastBeforeStop)));
+        QCOMPARE(ended.count(), 0);
+        QVERIFY2(!video->paused(), "A halt at a stop must not pause the film");
+
+        // The next segment starts at 7.5 s and ends at 9 s. Its stop goes in
+        // first, then the seek.
+        shown.clear();
+        video->setStopPosition(9.0);
+        QVERIFY(video->seekAbsolute(7.5));
+        QVERIFY2(!renderUntil(&window, video, [&](const QImage &) {
+                     return stops.count() > 1;
+                 }).isNull(),
+                 "The jump never played on to the next stop");
+        QList<double> afterLanding;
+        for (const double position : shown) {
+            // Until the seek lands the old segment's last position may still
+            // be reported; nothing between the two segments may be.
+            QVERIFY2(position < 3.0 || position >= 7.5,
+                     qPrintable(QStringLiteral("A frame at %1 lies between the segments")
+                                    .arg(position)));
+            if (position >= 7.5) {
+                afterLanding.append(position);
+            }
+        }
+        QVERIFY(!afterLanding.isEmpty());
+        QVERIFY2(afterLanding.first() < 7.5 + 1.0 / 24.0,
+                 qPrintable(QStringLiteral("The jump landed at %1, not on the segment's first frame")
+                                .arg(afterLanding.first())));
+        QVERIFY(*std::max_element(afterLanding.cbegin(), afterLanding.cend()) < 9.0);
+        QCOMPARE(ended.count(), 0);
+
+        // No stop: the file plays on from a halt (not paused, as a segment
+        // that runs to the end of the file does), and its real end is the
+        // end of the film.
+        video->setStopPosition(0.0);
+        QCOMPARE(video->propertyForTest(QStringLiteral("end")), QStringLiteral("none"));
+        QVERIFY(video->seekAbsolute(18.5));
+        QVERIFY2(!renderUntil(&window, video, [&](const QImage &) {
+                     return video->position() > 18.7;
+                 }, 10000).isNull(),
+                 "The file did not play on after the stop was taken away");
+        QTRY_VERIFY2_WITH_TIMEOUT(ended.count() == 1,
+                                  qPrintable(QStringLiteral("stops %1 at %2 of %3, paused %4")
+                                                 .arg(stops.count())
+                                                 .arg(video->position())
+                                                 .arg(video->duration())
+                                                 .arg(video->paused())),
+                                  15000);
+        QCOMPARE(stops.count(), 2);
+    }
+
     void aFileOpensAtTheStartPositionItWasGiven()
     {
         QTemporaryDir runtimeRoot;

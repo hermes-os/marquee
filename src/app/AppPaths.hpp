@@ -14,6 +14,8 @@ public:
     [[nodiscard]] static QString tmdbKeyFile();
     [[nodiscard]] static QString catalogFile();
     [[nodiscard]] static QString profilesFile();
+    /// Where each profile's place in each branching film is kept.
+    [[nodiscard]] static QString storiesFile();
     [[nodiscard]] static QString artworkCacheDirectory();
     [[nodiscard]] static QString thumbnailCacheDirectory();
 

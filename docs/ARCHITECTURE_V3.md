@@ -236,6 +236,23 @@ Focus-chrome facts established by the poster-card work, covered by
 - A `Behavior`'s `animation` is a deferred property. Tests that look up the
   animation object must trigger the intercepted write first, as
   `tests/navigation/tst_sidebar_navigation.cpp` does.
+- Branching films (`src/story`) are not in the starter design. One is played
+  from its all-segments master file in the ordinary player, with no second
+  libmpv handle. `BranchingFilm` is the map,
+  `resources/interactive/bandersnatch.json`, generated offline and
+  deterministically by `scripts/bandersnatch-map.py`. `StoryEngine` is pure (no
+  QObject, no libmpv) and follows the reference web player's rules exactly;
+  `tests/story/tst_story_engine.cpp` pins its paths against that player.
+  `StorySession` owns one engine per playback and turns its steps into
+  libmpv's `end` property (`MpvVideoItem::stopPosition`, frame-exact, so no
+  frame of the next scene in the file shows) and absolute seeks. Reaching a
+  stop emits `stopReached`, never `playbackEnded`, and the file then no longer
+  pauses at a halt. A title is only a candidate until libmpv reports its
+  length: within 3 s of the master's it is a story, otherwise it plays as an
+  ordinary film. `StoryStore` keeps each profile's place in `stories.json`
+  (`QSaveFile`); a corrupt file loses only story places. QML
+  (`StoryChoiceOverlay.qml`) shows the session's choice and timer and sends
+  keys and clicks back to it; it decides nothing.
 
 ## Parity oracle
 

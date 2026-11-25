@@ -26,6 +26,7 @@
 #include "search/SearchSession.hpp"
 #include "settings/SettingsSession.hpp"
 #include "settings/SettingsStore.hpp"
+#include "story/StoryStore.hpp"
 #include "support/FileIdentity.hpp"
 
 class CatalogWorker;
@@ -265,6 +266,10 @@ private:
     bool setUnavailableRoots(const QStringList &paths, QSet<QString> rootIds);
     /// The projected movie or episode carrying `mediaId`.
     [[nodiscard]] std::optional<MediaItem> projectedItem(const QString &mediaId) const;
+    /// When `item` could be a branching film, the map to play it with and
+    /// the active profile's place in it (none when starting over).
+    [[nodiscard]] std::optional<PlayerController::StoryStart> storyStartFor(const MediaItem &item,
+                                                                            bool fromStart);
     void finishCatalogRefresh();
     /// The active profile's projection landed, or its reload ended without
     /// one: refreshes held back for it finish now.
@@ -320,6 +325,8 @@ private:
     ProfileStore m_profiles;
     SearchSession m_search;
     SettingsSession m_settingsSession;
+    // Each profile's place in each branching film.
+    StoryStore m_stories;
     std::optional<Profile> m_activeProfile;
     StillWatchingTracker m_stillWatching;
     // The catalog's latest projection, before any profile filtering, so a

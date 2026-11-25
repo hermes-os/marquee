@@ -1,9 +1,15 @@
 #pragma once
 
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QTimer>
 #include <QUrl>
+
+#include <memory>
+#include <optional>
+
+#include "story/StorySession.hpp"
 
 /// Playback session shell: it holds what the application chose to play so the
 /// QML player surface renders an application decision rather than loading an
@@ -21,26 +27,41 @@ class PlayerController final : public QObject
     /// The catalog identity of the playing title; empty for a loose file.
     Q_PROPERTY(QString mediaId READ mediaId NOTIFY currentFileUrlChanged)
     Q_PROPERTY(double startPosition READ startPosition NOTIFY startPositionChanged)
+    /// The choose-your-path side of the session: inactive for every title
+    /// but a branching film's master file.
+    Q_PROPERTY(StorySession *story READ story CONSTANT)
 
 public:
     explicit PlayerController(QObject *parent = nullptr);
+
+    /// A title that may be a branching film: the map to play it with, and
+    /// where the profile's story stands (none for a fresh story).
+    struct StoryStart
+    {
+        std::shared_ptr<const story::BranchingFilm> film;
+        std::optional<story::Bookmark> bookmark;
+    };
 
     [[nodiscard]] QUrl currentFileUrl() const;
     [[nodiscard]] QString title() const;
     [[nodiscard]] QString subtitle() const;
     [[nodiscard]] QString mediaId() const;
+    [[nodiscard]] StorySession *story();
 
     /// Seconds into the file the session should start at.
     [[nodiscard]] double startPosition() const;
 
     /// Opens `validatedLocalPath`, ending whatever session it replaces. A file
     /// played without a catalog identity records no progress, because there is
-    /// no library row for a resume point to belong to.
+    /// no library row for a resume point to belong to. With `storyStart` the
+    /// file opens where the story stands, and plays as a branching film if
+    /// it turns out to be the film's master.
     void prepare(const QString &validatedLocalPath,
                  const QString &title,
                  const QString &mediaId = QString(),
                  qint64 resumePositionMs = 0,
-                 const QString &subtitle = QString());
+                 const QString &subtitle = QString(),
+                 const std::optional<StoryStart> &storyStart = std::nullopt);
 
     /// What libmpv is currently doing, as the player surface sees it. The
     /// controller keeps the policy that decides which of these become rows.
@@ -84,9 +105,17 @@ signals:
                           bool completed,
                           quint64 sequence);
 
+    /// Where the viewer's story in `mediaId` stands (a `story::Bookmark`),
+    /// recorded when it moves to another segment and whenever progress is.
+    void storyBookmarkRecorded(QString mediaId, QJsonObject bookmark);
+
 private:
     void setStartPositionMs(qint64 value);
     void recordProgress();
+    /// A branching film's row: the story time watched against the length of
+    /// a typical path, watched once the credits are reached.
+    void recordStoryProgress();
+    void recordStoryBookmark();
 
     QUrl m_currentFileUrl;
     QString m_title;
@@ -100,4 +129,5 @@ private:
     bool m_recordedWithoutDuration{false};
     quint64 m_progressSequence{0};
     QTimer m_progressTimer;
+    StorySession m_story;
 };

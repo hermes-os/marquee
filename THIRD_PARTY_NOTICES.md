@@ -88,3 +88,13 @@ corresponding source and notices.
 
 Apple platform frameworks and SQLite supplied by the operating system are not
 copied into this source repository.
+
+The branching map for *Black Mirror: Bandersnatch*
+(`resources/interactive/bandersnatch.json`, compiled into the v3 app) is
+derived by `scripts/bandersnatch-map.py` from the data files of
+[BandersnatchInteractive](https://github.com/mohetios/BandersnatchInteractive),
+and the v3 story engine ports that project's player rules. The project is
+MIT-licensed; its notice is in
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md), which a v3 binary release
+must ship. The map keeps no artwork, layout or tracking data, and the film
+itself is the user's own file.

@@ -6,6 +6,24 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- *Black Mirror: Bandersnatch* plays as a branching film from its all-segments
+  master file (5:12:14, a file named "Black Mirror Bandersnatch (2018)"). At
+  each choice point two labels appear over the bottom of the picture under a
+  timer bar that shrinks toward the middle; Left and Right (or the pointer)
+  light one and Enter or a click takes it, and when the timer runs out the
+  film's default is kept, as on Netflix. The keypad question takes its code from
+  the number keys or the pointer. The film follows the story's rules, its
+  remembered choices included, and jumps through the file between scenes with no
+  frame of an unrelated scene showing; the player's clock counts the story's own
+  time, the bar that cannot be dragged across paths is hidden, skips stay inside
+  the scene, and the HUD's Restart starts the story over. Each profile keeps its
+  own place in the story, resumed from the start of the scene it was in;
+  Beginning on the details screen starts the story over. A credits ending marks
+  the film watched and the next viewing starts from the first scene with the
+  earlier choices remembered. A shorter single-path cut of the film plays as an
+  ordinary film. The map is built offline from the BandersnatchInteractive
+  project's data (MIT); the app never goes online for it. Story places are kept
+  in `stories.json` beside the profiles. No migration.
 - Home no longer freezes when a library folder is on a drive that is unplugged
   or a mount that is down. Reaching a path on such a drive can block for the
   mount's whole device timeout, and Home asked for its artwork and files one

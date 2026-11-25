@@ -78,6 +78,11 @@ QString AppPaths::profilesFile()
     return QDir(dataDirectory()).filePath(QStringLiteral("profiles.json"));
 }
 
+QString AppPaths::storiesFile()
+{
+    return QDir(dataDirectory()).filePath(QStringLiteral("stories.json"));
+}
+
 QString AppPaths::artworkCacheDirectory()
 {
     return QDir(cacheDirectory()).filePath(QStringLiteral("artwork"));

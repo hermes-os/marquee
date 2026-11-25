@@ -59,6 +59,7 @@ Run one target with `ctest --test-dir build/v3-debug -R '<regex>'
 | Details | `^tst_media_details$` |
 | Library roots that go missing (withheld titles, Home's notice and empty state, no GUI-thread file call on a missing root's paths) | `^tst_unavailable_root$`, `^tst_kids_content$`, `^tst_library_scanner$`, `^tst_home_screen$` |
 | Player, HUD, watch progress | `^tst_playback$`, `^tst_playback_fullscreen$`, `^tst_player_window$`, `^tst_player_hud$`, `^tst_next_episode$`, `^tst_next_episode_flow$`, `^tst_player_tracks$`, `^tst_subtitle_discovery$`, `^tst_track_selection$`, `^tst_watch_progress$`, `^tst_watch_progress_process$` |
+| Branching films (map, story rules, session, choice overlay, story places) | `^tst_story_engine$`, `^tst_story_playback$`, `^tst_playback$` |
 | Profiles and Kids content filtering | `^tst_profile_store$`, `^tst_profile_picker$`, `^tst_kids_content$` |
 | Search | `^tst_search_session$`, `^tst_search_screen$` |
 

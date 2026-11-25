@@ -19,6 +19,7 @@
 #include "catalog/CatalogDatabase.hpp"
 #include "catalog/CatalogWorker.hpp"
 #include "profiles/ContentPolicy.hpp"
+#include "story/BranchingFilm.hpp"
 
 namespace
 {
@@ -59,6 +60,7 @@ ApplicationController::ApplicationController(QObject *parent)
       m_profiles(AppPaths::profilesFile(), this),
       m_search(&m_library, this),
       m_settingsSession(*this, this),
+      m_stories(AppPaths::storiesFile()),
       m_catalogThread(std::make_unique<QThread>()),
       m_startFullscreen(m_settings.startFullscreen())
 {
@@ -134,6 +136,17 @@ ApplicationController::ApplicationController(QObject *parent)
                 match->watched = completed;
                 match->lastPlayedAt = QDateTime::currentDateTimeUtc();
             });
+
+    // A story's place is kept per profile, like watch progress, and for the
+    // profile recording it: a profile chosen later cannot receive it.
+    connect(&m_player, &PlayerController::storyBookmarkRecorded, this,
+            [this](const QString &mediaId, const QJsonObject &bookmark) {
+                if (m_activeProfile) {
+                    m_stories.save(m_activeProfile->id, mediaId, bookmark);
+                }
+            });
+    connect(&m_profiles, &ProfileStore::profileDeleted, this,
+            [this](const QString &profileId) { m_stories.removeProfile(profileId); });
 
     // The control and card for the next episode follow what is playing and
     // what the catalog holds.
@@ -569,6 +582,8 @@ void ApplicationController::clearWatchHistory()
         QTimer::singleShot(0, this, &ApplicationController::watchHistoryCleared);
         return;
     }
+    // Where the profile stood in a branching film is watch history too.
+    m_stories.removeProfile(m_activeProfile->id);
     emit watchHistoryClearRequested(m_activeProfile->id);
 }
 
@@ -1024,11 +1039,33 @@ void ApplicationController::playMediaId(const QString &mediaId, bool fromStart)
         ? QStringLiteral("%1 \u00B7 %2").arg(item->episodeLabel(), item->displayEpisodeTitle())
         : QString();
     m_player.prepare(file.absoluteFilePath(), item->isEpisode() ? item->showName : item->title,
-                     item->id, fromStart ? 0 : item->resumePositionMs, subtitle);
+                     item->id, fromStart ? 0 : item->resumePositionMs, subtitle,
+                     storyStartFor(*item, fromStart));
     emit playerArtworkUrlChanged();
     if (m_navigation.route() != NavigationController::Route::Player) {
         m_navigation.openPlayer(item->id);
     }
+}
+
+std::optional<PlayerController::StoryStart>
+ApplicationController::storyStartFor(const MediaItem &item, bool fromStart)
+{
+    if (item.isEpisode()) {
+        return std::nullopt;
+    }
+    const std::shared_ptr<const story::BranchingFilm> film = story::BranchingFilm::bandersnatch();
+    if (!film || !film->matchesTitle(item.title, item.year)) {
+        return std::nullopt;
+    }
+    PlayerController::StoryStart start{film, std::nullopt};
+    // Beginning (and the HUD's Restart) is a fresh story; Play and Resume
+    // pick it up where this profile left it.
+    if (!fromStart && m_activeProfile) {
+        if (const std::optional<QJsonObject> saved = m_stories.bookmark(m_activeProfile->id, item.id)) {
+            start.bookmark = story::Bookmark::fromJson(*saved, *film);
+        }
+    }
+    return start;
 }
 
 void ApplicationController::playSomething()

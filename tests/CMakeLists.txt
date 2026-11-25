@@ -182,6 +182,13 @@ marquee_add_test(tst_watch_progress
     playback/tst_watch_progress.cpp
 )
 
+# The branching-film story engine against the shipped Bandersnatch map: the
+# reference player's paths, preconditions, bookmarks and the session's seek
+# and stop ordering. No display or libmpv.
+marquee_add_test(tst_story_engine
+    story/tst_story_engine.cpp
+)
+
 qt_add_executable(marquee_watch_progress_shutdown_child
     playback/watch_progress_shutdown_child.cpp
 )
@@ -228,6 +235,17 @@ marquee_add_test(tst_next_episode_flow
     playback/tst_next_episode_flow.cpp
 )
 set_tests_properties(tst_next_episode_flow PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=minimal;QT_QPA_PLATFORMTHEME=none"
+)
+
+# Bandersnatch in the shipped player screen: the choice overlay, its keys and
+# pointer, the stop and the jump, and each profile's place in the story. Key
+# and pointer delivery and the screen's timers, as for the next-episode flow.
+marquee_add_test(tst_story_playback
+    playback/tst_story_playback.cpp
+)
+
+set_tests_properties(tst_story_playback PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=minimal;QT_QPA_PLATFORMTHEME=none"
 )
 

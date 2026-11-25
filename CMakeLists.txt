@@ -84,6 +84,7 @@ qt_add_qml_module(marquee_core
         qml/components/ShowCardRow.qml
         qml/components/Sidebar.qml
         qml/components/SoftShadow.qml
+        qml/components/StoryChoiceOverlay.qml
         qml/components/TransitionLoading.qml
         qml/screens/DetailsScreen.qml
         qml/screens/HomeScreen.qml
@@ -98,6 +99,7 @@ qt_add_qml_module(marquee_core
 
     RESOURCES
         resources/icons/marquee.svg
+        resources/interactive/bandersnatch.json
         qml/components/SymbolPaths.js
 
     SOURCES
@@ -200,6 +202,15 @@ qt_add_qml_module(marquee_core
         src/settings/SettingsSession.cpp
         src/settings/SettingsStore.hpp
         src/settings/SettingsStore.cpp
+
+        src/story/BranchingFilm.hpp
+        src/story/BranchingFilm.cpp
+        src/story/StoryEngine.hpp
+        src/story/StoryEngine.cpp
+        src/story/StorySession.hpp
+        src/story/StorySession.cpp
+        src/story/StoryStore.hpp
+        src/story/StoryStore.cpp
 
         src/support/AppError.hpp
         src/support/FileIdentity.hpp

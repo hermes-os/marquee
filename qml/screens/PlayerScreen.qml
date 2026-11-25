@@ -27,6 +27,12 @@ FocusScope {
     // Where a drag along the progress bar would land, as a fraction of the
     // film; -1 when none is under way.
     property real barDragFraction: -1
+    // A branching film (Bandersnatch) plays as a story: StorySession says
+    // where the file stops and jumps and what the choice point shows. Its
+    // file is five hours of segments, so the HUD shows story time, not the
+    // file's, and has no bar to drag across paths.
+    readonly property var story: appController.player.story
+    readonly property bool storyActive: root.story.active
     readonly property real playedFraction:
         video.duration > 0 ? Math.min(1, root.shownPosition / video.duration) : 0
 
@@ -142,6 +148,9 @@ FocusScope {
         // The session decides where the file opens, so the start position is
         // in place before the source it applies to.
         startPosition: appController.player.startPosition
+        // The story's stop: the last frame of a segment the story leaves by
+        // a seek. It is in place before the seek it goes with.
+        stopPosition: root.story.stopPosition
         source: appController.player.currentFileUrl
         // SettingsDetailView.swift:366-369's Hardware Decoding row persists
         // in SettingsStore; the item honors it as the libmpv hwdec option.
@@ -192,6 +201,40 @@ FocusScope {
             if (!video.startupPending) {
                 root.handoffPending = false
             }
+        }
+        onStopReached: root.story.reportStopReached()
+    }
+
+    // The choice point, over the picture and above the HUD: while it is up
+    // the HUD stays down, as Netflix keeps its controls away from a choice.
+    StoryChoiceOverlay {
+        id: storyOverlay
+        anchors.fill: parent
+        z: 4
+        story: root.story
+        leanBack: root.leanBack
+        reduceMotion: root.reduceMotion
+    }
+
+    Connections {
+        target: root.story
+        function onSeekRequested(seconds) {
+            if (video.seekAbsolute(seconds)) {
+                root.startupSeeking = true
+            }
+        }
+        function onChoiceVisibleChanged() {
+            if (root.story.choiceVisible) {
+                root.hideHud()
+            }
+        }
+        // Netflix leaves the player fifteen seconds into the credits.
+        function onExitRequested() {
+            if (video.failed) {
+                return
+            }
+            root.startupEnded = true
+            appController.finishPlayback(appController.player.mediaId)
         }
     }
 
@@ -570,6 +613,8 @@ FocusScope {
             Item {
                 id: progressHit
                 objectName: "playerProgress"
+                // A story has no single timeline to show or drag across.
+                visible: !root.storyActive
                 Layout.fillWidth: true
                 implicitHeight: Theme.scaled(24, 38, root.leanBack)
 
@@ -642,7 +687,10 @@ FocusScope {
                 Item { Layout.fillWidth: true }
 
                 Text {
-                    text: qsTr("Space pause · ←/→ −10s/+30s, hold to scrub · ↓ controls · Esc hide, then leave")
+                    objectName: "playerKeyHint"
+                    text: root.storyActive
+                        ? qsTr("Space pause · ←/→ −10s/+30s · ↓ controls · Esc hide, then leave")
+                        : qsTr("Space pause · ←/→ −10s/+30s, hold to scrub · ↓ controls · Esc hide, then leave")
                     color: Theme.textTertiary
                     font.pixelSize: Theme.scaled(13, 16, root.leanBack)
                 }
@@ -729,9 +777,12 @@ FocusScope {
                     objectName: "playerClock"
                     // :415-424: the slash is drawn in the tertiary colour.
                     textFormat: Text.StyledText
-                    text: root.formatTime(root.shownPosition)
-                        + " <font color=\"" + Theme.textTertiary + "\">/</font> "
-                        + root.formatTime(video.duration)
+                    // A story shows how long it has run; it has no length.
+                    text: root.storyActive
+                        ? root.formatTime(root.story.elapsed)
+                        : root.formatTime(root.shownPosition)
+                          + " <font color=\"" + Theme.textTertiary + "\">/</font> "
+                          + root.formatTime(video.duration)
                     color: Theme.textSecondary
                     font.pixelSize: Theme.scaled(12, 17, root.leanBack)
                     font.weight: Font.Medium
@@ -1083,7 +1134,12 @@ FocusScope {
         // that was issued does: one dropped because the file has not opened
         // settles nothing, and no position report would bring the copy back.
         onSkipRequested: seconds => {
-            if (video.seekRelative(seconds)) {
+            // A story's skips stay inside the segment playing and stop at
+            // the choice point ahead.
+            const issued = root.storyActive
+                ? video.seekAbsolute(root.story.skipTarget(video.position, seconds))
+                : video.seekRelative(seconds)
+            if (issued) {
                 root.startupSeeking = true
             }
         }
@@ -1198,6 +1254,14 @@ FocusScope {
             event.accepted = true
             return
         }
+        // A choice point on screen takes the remote's Left, Right and Enter,
+        // and the keypad its digits; Space and the media keys still pause.
+        if (root.story.choiceVisible && !root.hudHeld) {
+            if (root.storyKey(event)) {
+                event.accepted = true
+                return
+            }
+        }
         switch (event.key) {
         case Qt.Key_Space:
         case Qt.Key_K:
@@ -1262,9 +1326,14 @@ FocusScope {
                 }
                 break
             }
-            // A held key repeats; the scrubber times the hold itself.
+            // A held key repeats; the scrubber times the hold itself. A story
+            // has no timeline to scrub, so its keys only step.
             if (!event.isAutoRepeat) {
-                scrubber.press(direction)
+                if (root.storyActive) {
+                    scrubber.skip(direction < 0 ? -10 : 30)
+                } else {
+                    scrubber.press(direction)
+                }
             }
             break
         }
@@ -1328,6 +1397,34 @@ FocusScope {
     }
 
     // The HUD controls the remote can land on, left to right.
+    // The choice point's keys. Returns whether the key was the story's.
+    function storyKey(event) {
+        switch (event.key) {
+        case Qt.Key_Left:
+        case Qt.Key_Right:
+            if (!event.isAutoRepeat) {
+                root.story.moveSelection(event.key === Qt.Key_Left ? -1 : 1)
+            }
+            return true
+        case Qt.Key_Return:
+        case Qt.Key_Enter:
+        case Qt.Key_Select:
+            if (!event.isAutoRepeat) {
+                root.story.confirm()
+            }
+            return true
+        case Qt.Key_Up:
+        case Qt.Key_Down:
+            return true
+        default:
+            if (root.story.keypad && event.key >= Qt.Key_0 && event.key <= Qt.Key_9) {
+                root.story.typeDigit(event.key - Qt.Key_0)
+                return true
+            }
+            return false
+        }
+    }
+
     function hudControls() {
         // Availability, not visibility: a HUD fading in is not yet visible,
         // and the remote must still reach its controls.
@@ -1376,8 +1473,9 @@ FocusScope {
     // Shows the controls and starts their 3-second wait again
     // (PlayerView.swift:259-270).
     function revealHud() {
-        // The HUD stays out from under the question.
-        if (root.stillWatching) {
+        // The HUD stays out from under the question, and from under a
+        // story's choice point.
+        if (root.stillWatching || root.story.choiceVisible) {
             return
         }
         root.controlsVisible = true
@@ -1492,7 +1590,7 @@ FocusScope {
     }
 
     function seekToFraction(fraction) {
-        if (!(video.duration > 0)) {
+        if (!(video.duration > 0) || root.storyActive) {
             return
         }
         if (video.seekAbsolute(Math.max(0, Math.min(1, fraction)) * video.duration)) {
@@ -1560,8 +1658,13 @@ FocusScope {
     // point the viewer restarted away from. A seek the item dropped (the file
     // is still opening) moved nothing, so nothing is reported.
     function restart() {
-        if (video.seekAbsolute(0))
+        // A story starts over: its first segment, with nothing remembered.
+        if (root.storyActive) {
+            root.story.restart()
             appController.player.reportRestart()
+        } else if (video.seekAbsolute(0)) {
+            appController.player.reportRestart()
+        }
         root.revealHud()
     }
 

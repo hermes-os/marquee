@@ -113,6 +113,18 @@ Name the input path used: keyboard, media keys, CEC, or evdev.
       the HUD, then leaves.
 - [ ] After three auto-played episodes and 90 minutes with no input, the next
       end shows "Still watching?" with Continue focused and Stop.
+- [ ] *Black Mirror: Bandersnatch* from its 5:12:14 all-segments master (or the
+      stand-in from `scripts/bandersnatch-synthetic-master.py`, whose frames
+      name their segment) plays as a story: the cereal question appears at
+      2:19 with SUGAR PUFFS lit, Left and Right move the light, Enter takes a
+      choice, and an untouched question keeps the default when its timer
+      ends. After a pick the scene plays to its end and the next scene starts
+      with no frame of another scene between them, and with no pause. The
+      clock shows the story's time and there is no progress bar. Leaving and
+      reopening resumes at the start of the scene; another profile starts the
+      story at its beginning. `tst_story_playback`'s capture case
+      (`MARQUEE_STORY_LIBRARY`, `MARQUEE_STORY_CAPTURE_DIR`) saves the
+      question, the lit choice and the frame after the jump for inspection.
 - [ ] Opening and closing the player repeatedly does not crash and leaks no
       frame, audio, or state into the next title.
 - [ ] Repeated fullscreen entry and exit during playback works.

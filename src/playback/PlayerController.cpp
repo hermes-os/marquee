@@ -22,6 +22,11 @@ constexpr qint64 kClosingCreditsMs = 5 * 60 * 1000;
 constexpr qint64 kMinimumResumeMs = 120 * 1000;
 constexpr qint64 kMinimumResumableLengthMs = 5 * 60 * 1000;
 
+// A long path through a branching film can run past its nominal length
+// without reaching an ending, so its row stays short of reading as watched
+// until the credits come.
+constexpr qint64 kStoryProgressCeilingPercent = 85;
+
 [[nodiscard]] qint64 toMilliseconds(double seconds)
 {
     return seconds > 0.0 ? static_cast<qint64>(seconds * 1000.0) : 0;
@@ -33,6 +38,13 @@ PlayerController::PlayerController(QObject *parent)
 {
     m_progressTimer.setInterval(kProgressIntervalMs);
     connect(&m_progressTimer, &QTimer::timeout, this, &PlayerController::recordProgress);
+    // A new segment is a new place to come back to.
+    connect(&m_story, &StorySession::bookmarkChanged, this, &PlayerController::recordStoryBookmark);
+}
+
+StorySession *PlayerController::story()
+{
+    return &m_story;
 }
 
 QUrl PlayerController::currentFileUrl() const
@@ -84,13 +96,18 @@ void PlayerController::prepare(const QString &validatedLocalPath,
                                const QString &title,
                                const QString &mediaId,
                                qint64 resumePositionMs,
-                               const QString &subtitle)
+                               const QString &subtitle,
+                               const std::optional<StoryStart> &storyStart)
 {
     endSession();
 
     m_mediaId = mediaId;
     m_paused = false;
-    setStartPositionMs(resumePositionMs);
+    // The story is in place before the file is announced, so the stop it
+    // sets never applies to the file it replaces.
+    setStartPositionMs(storyStart ? m_story.begin(storyStart->film, storyStart->bookmark,
+                                                  resumePositionMs)
+                                  : resumePositionMs);
 
     const QUrl nextUrl = QUrl::fromLocalFile(validatedLocalPath);
     // The same file prepared again (an episode replayed from the start, or a
@@ -115,6 +132,10 @@ void PlayerController::reportPlayback(double positionSeconds,
                                       double durationSeconds,
                                       bool paused)
 {
+    // The story hears every report, a zero included: the first segment
+    // starts at the file's first frame.
+    m_story.reportPlayback(positionSeconds, durationSeconds);
+
     // A zero position is never recorded, so taking one could only erase where
     // the film actually got to. It is what a surface reports on its way out:
     // stopping unloads the file, and the session ends after that.
@@ -123,6 +144,13 @@ void PlayerController::reportPlayback(double positionSeconds,
     }
 
     m_positionMs = toMilliseconds(positionSeconds);
+    if (m_story.active()) {
+        // A branching film is as long as a typical path through it, not as
+        // its file, and the viewer is as far in as the story has run.
+        m_positionMs = m_story.elapsedMs();
+        m_durationMs = m_story.film()->nominalDurationMs();
+        durationSeconds = 0.0;
+    }
     // libmpv learns a file's length after it has already reported positions
     // and reports it as unavailable again while the file unloads, so a
     // length once known is kept for the rest of the session and a zero never
@@ -172,6 +200,7 @@ void PlayerController::endSession()
 {
     m_progressTimer.stop();
     recordProgress();
+    m_story.end();
     m_mediaId.clear();
     m_positionMs = 0;
     m_durationMs = 0;
@@ -184,7 +213,14 @@ void PlayerController::recordProgress()
     // A position of zero says nothing a missing row does not already say, and
     // reporting it would overwrite the resume point the session opened with
     // before playback has reached it.
-    if (m_mediaId.isEmpty() || m_positionMs <= 0) {
+    if (m_mediaId.isEmpty()) {
+        return;
+    }
+    if (m_story.active()) {
+        recordStoryProgress();
+        return;
+    }
+    if (m_positionMs <= 0) {
         return;
     }
 
@@ -212,4 +248,28 @@ void PlayerController::setStartPositionMs(qint64 value)
     }
     m_startPositionMs = next;
     emit startPositionChanged();
+}
+
+void PlayerController::recordStoryProgress()
+{
+    const qint64 lengthMs = m_story.film()->nominalDurationMs();
+    const bool completed = m_story.finished();
+    const qint64 position =
+        completed ? 0 : qMin(m_story.elapsedMs(), lengthMs * kStoryProgressCeilingPercent / 100);
+    // As for a film, a glance at the opening writes no row; the bookmark is
+    // kept regardless, so the story still resumes where it stands.
+    if (completed || isResumePoint(position, lengthMs)) {
+        ++m_progressSequence;
+        emit progressRecorded(m_mediaId, position, lengthMs, completed, m_progressSequence);
+    }
+    recordStoryBookmark();
+}
+
+void PlayerController::recordStoryBookmark()
+{
+    const std::optional<story::Bookmark> bookmark = m_story.bookmark();
+    if (m_mediaId.isEmpty() || !bookmark) {
+        return;
+    }
+    emit storyBookmarkRecorded(m_mediaId, bookmark->toJson());
 }
