@@ -192,8 +192,16 @@ async function playerSample(page) {
     const d = p.debug();
     return { position: d.position, paused: p.video.paused, error: p.video.error ? p.video.error.message : null,
       mode: d.mode, opens: d.stream ? d.stream.opens : 0, session: d.hlsSession, recoveries: d.recoveries,
+      buffered: Array.from({ length: p.video.buffered.length }, (_, i) => [p.video.buffered.start(i), p.video.buffered.end(i)]), readyState: p.video.readyState,
       status: document.querySelector('.player-status').textContent };
   })()`);
+}
+
+// No more than about a minute is read in front of the playhead: the
+// player's AHEAD_S plus one ten-second fragment and some slack.
+function checkReadAhead(sample) {
+  const end = sample.buffered.length > 0 ? sample.buffered[sample.buffered.length - 1][1] : 0;
+  check(end - sample.position < 80, `read ${(end - sample.position).toFixed(1)} s ahead of ${sample.position.toFixed(1)} s (${JSON.stringify(sample.buffered)})`);
 }
 
 // ------------------------------------------------------------ the run
@@ -220,7 +228,7 @@ async function main() {
   if (page.dialogs.length > 0 && !failed) failed = new Error(`unexpected dialogs (script injection?): ${page.dialogs.join(', ')}`);
   await browser.close();
   await tape.close();
-  if (server.process.exitCode === null) await server.stop();
+  if (server.process.exitCode === null && server.process.signalCode === null) await server.stop();
   if (failed) {
     console.error(`FAILED at step "${step}": ${failed.stack || failed}`);
     console.error(`page console (last 20):\n${page.console.slice(-20).join('\n')}`);
@@ -404,6 +412,7 @@ async function run(page, server, tape, library) {
     const now = await playerSample(page);
     check(!now.error, `no media error at ${now.position.toFixed(1)} s (${now.error})`);
     check(now.position > last.position + 0.5 && now.position < last.position + 2, `playback advanced steadily (${last.position.toFixed(2)} -> ${now.position.toFixed(2)})`);
+    checkReadAhead(now);
     last = now;
   }
   check(last.position - firstPosition > 30, `more than 30 s played (${firstPosition.toFixed(1)} -> ${last.position.toFixed(1)})`);
@@ -418,8 +427,39 @@ async function run(page, server, tape, library) {
   await page.waitFor(player(`window.marquee.state.player.debug().position > ${pausedAt + 2}`), { message: 'playback carried on after the pause' });
   const resumed = await playerSample(page);
   check(resumed.position < pausedAt + 5 && !resumed.error, `resumed where it paused (${pausedAt.toFixed(1)} -> ${resumed.position.toFixed(1)})`);
+  // Skip forward past what is buffered, then back into the older range:
+  // playback runs on across that range's end (review round 2: it waited
+  // there for the forward stream to read the rest of the film).
+  const startRange = resumed.buffered.find(([start, end]) => resumed.position >= start && resumed.position <= end);
+  check(startRange, `the playhead is in a buffered range (${JSON.stringify(resumed.buffered)})`);
+  const forward = Math.ceil(startRange[1] + 12);
+  await page.eval(`window.marquee.state.player.video.currentTime = ${forward}`);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${forward + 1}`), { timeout: 20000, message: `playing after the skip to ${forward} s` });
+  const ahead = await playerSample(page);
+  check(ahead.position < forward + 4, `the skip landed at ${forward} s (${ahead.position.toFixed(2)})`);
+  const older = ahead.buffered.filter(([, end]) => end < forward - 5).pop();
+  const fed = ahead.buffered.find(([start, end]) => ahead.position >= start && ahead.position <= end);
+  check(older && fed, `an older range behind the skip (${JSON.stringify(ahead.buffered)})`);
+  // A seek to just before the start of a range plays on (review round 2:
+  // it hung for good), without a new stream.
+  await page.eval(`window.marquee.state.player.video.currentTime = ${fed[0] - 0.1}`);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${fed[0] + 1}`), { timeout: 10000, message: `playing on from 0.1 s before the range at ${fed[0].toFixed(2)}` });
+  check((await playerSample(page)).opens === ahead.opens, 'no new stream for a seek just before a range');
+  const backTo = Math.max(older[0] + 0.5, older[1] - 6);
+  await page.eval(`window.marquee.state.player.video.currentTime = ${backTo}`);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${backTo + 0.5}`), { timeout: 10000, message: `playing after the skip back to ${backTo.toFixed(2)}` });
+  let crossing = await playerSample(page);
+  for (let second = 0; second < 12; second += 1) {
+    await sleep(1000);
+    const now = await playerSample(page);
+    check(!now.error, `no media error at ${now.position.toFixed(1)} s (${now.error})`);
+    check(now.position > crossing.position + 0.5, `playback ran on across the older range's end at ${older[1].toFixed(2)} (${crossing.position.toFixed(2)} -> ${now.position.toFixed(2)}, ${JSON.stringify(now.buffered)})`);
+    checkReadAhead(now);
+    crossing = now;
+  }
+  check(crossing.position > older[1] + 3, `past the older range's end (${crossing.position.toFixed(2)})`);
   // A seek past what is buffered starts a new stream there, and lands there.
-  const opensBefore = resumed.opens;
+  const opensBefore = crossing.opens;
   await page.eval(`window.marquee.state.player.video.currentTime = 300`);
   await page.waitFor(player(`window.marquee.state.player.debug().position > 300.5`), { timeout: 20000, message: 'playing after the seek to 300 s' });
   const landed = await playerSample(page);
@@ -650,6 +690,25 @@ async function run(page, server, tape, library) {
   await page.reload();
   await page.waitFor(`location.hash === '#/connect' && [...document.querySelectorAll('.notice')].some((n) => n.textContent.includes('damaged'))`, { timeout: 20000, message: 'the reset is explained' });
   await page.screenshot(path.join(shots, 'storage-recovered.png'));
+
+  // ---------------------------------------------------------- crash
+  // A server killed outright while a client holds a stream open (and does
+  // not read it) leaves no ffmpeg behind (review round 2).
+  step = 'a crashed server leaves no encoder';
+  const held = await fetch(`${server.url}/api/v1/stream/${ids.mkv}/fmp4`, { headers: { Authorization: `Bearer ${token}` } });
+  check(held.status === 200, `the stream opened (${held.status})`);
+  let encoders = [];
+  for (let attempt = 0; attempt < 50 && encoders.length === 0; attempt += 1) {
+    encoders = server.encoders();
+    if (encoders.length === 0) await sleep(200);
+  }
+  check(encoders.length === 1, `one encoder for the unread stream (${encoders.join(',')})`);
+  const killed = new Promise((resolve) => server.process.once('exit', resolve));
+  server.process.kill('SIGKILL');
+  await killed;
+  for (let attempt = 0; attempt < 50 && server.encoders().length > 0; attempt += 1) await sleep(100);
+  check(server.encoders().length === 0, `no encoder outlived the killed server (${server.encoders().join(',')})`);
+  held.body.cancel().catch(() => {});
 }
 
 main().catch((error) => {

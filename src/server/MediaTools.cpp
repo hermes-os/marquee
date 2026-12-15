@@ -14,6 +14,10 @@
 #ifdef Q_OS_UNIX
 #include <csignal>
 #include <sys/types.h>
+#include <unistd.h>
+#endif
+#ifdef Q_OS_LINUX
+#include <sys/prctl.h>
 #endif
 
 #include "server/HttpServer.hpp"
@@ -29,6 +33,24 @@ constexpr int kTerminateGraceMs = 3'000;
 // Encoders of either kind at once; a 2-core server has no room for more.
 constexpr int kMaxEncoders = 4;
 constexpr int kReadySegments = 3;
+
+// A child process for ffmpeg or ffprobe. On Linux the kernel kills it when
+// the server dies, even by SIGKILL and even while it is held stopped, so no
+// encoder outlives a crashed server.
+[[nodiscard]] QProcess *childProcess(QObject *parent)
+{
+    auto *process = new QProcess(parent);
+#ifdef Q_OS_LINUX
+    const pid_t server = getpid();
+    process->setChildProcessModifier([server] {
+        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (getppid() != server) {
+            _exit(1); // the server died before the line above
+        }
+    });
+#endif
+    return process;
+}
 
 [[nodiscard]] QString randomHex(int bytes)
 {
@@ -292,7 +314,7 @@ void MediaTools::probe(const QString &path, std::function<void(QJsonObject)> don
         done(nameOnlyInfo(path));
         return;
     }
-    auto *process = new QProcess(this);
+    auto *process = childProcess(this);
     process->setProgram(m_ffprobe);
     process->setArguments({QStringLiteral("-v"), QStringLiteral("error"),
                            QStringLiteral("-print_format"), QStringLiteral("json"),
@@ -391,7 +413,7 @@ std::shared_ptr<BodyStream> MediaTools::startStream(const EncodeRequest &request
               << QStringLiteral("frag_keyframe+empty_moov+default_base_moof+frag_discont")
               << QStringLiteral("-avoid_negative_ts") << QStringLiteral("disabled")
               << QStringLiteral("pipe:1");
-    auto *process = new QProcess(this);
+    auto *process = childProcess(this);
     process->setProgram(m_ffmpeg);
     process->setArguments(arguments);
     process->setStandardInputFile(QProcess::nullDevice());
@@ -437,7 +459,7 @@ QString MediaTools::startHls(const EncodeRequest &request)
               << QDir(session->directory).filePath(QStringLiteral("seg%05d.ts"))
               << QDir(session->directory).filePath(QStringLiteral("index.m3u8"));
 
-    auto *process = new QProcess(this);
+    auto *process = childProcess(this);
     process->setProgram(m_ffmpeg);
     process->setArguments(arguments);
     process->setStandardInputFile(QProcess::nullDevice());

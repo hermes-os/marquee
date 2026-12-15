@@ -211,6 +211,14 @@ the server beyond a few megabytes, and hanging up ends it. A body cut off by
 the server (the device was unpaired, the server stopped) ends without the
 last chunk, so the client can tell it from the end of the film.
 
+The web app (`web/js/fmp4.js`) reads one such stream at a time, a fragment
+at a time, and only while it extends the buffered range being played: it
+stops reading a minute ahead of the playhead, drops a stream that feeds some
+other range (after a skip back into older buffer), and opens a new one at
+the end of the playhead's range when less than 20 seconds are left there.
+Opening a stream drops whatever was buffered after its start, because the
+new stream would write over it.
+
 ### `GET /api/v1/stream/{id}/hls/master.m3u8[?audio=<n>&start=<seconds>]`
 
 The same conversion as HLS, for players without MSE (Safari on an iPhone
@@ -229,7 +237,8 @@ stops it when no request has come for `--hls-idle-seconds` (a paused player
 keeps it by reading its playlist now and then), when the same device starts
 another stream, and when the server stops.
 
-No ffmpeg outlives the server. A device has one converted stream at a time; at
+No ffmpeg outlives the server: it stops them when it stops, and on Linux the
+kernel kills them if the server crashes. A device has one converted stream at a time; at
 most four encoders of either form run at once, and a fifth stops the one used
 least recently.
 

@@ -9,13 +9,13 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const VERSION = 'synthetic-library-v5';
+const VERSION = 'synthetic-library-v6';
 
 function ffmpeg(args) {
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: 'inherit' });
 }
 
-function film(file, seconds, { color = 'testsrc2', audio = 1, container = 'mp4', size = '320x180', rate = 10 } = {}) {
+function film(file, seconds, { color = 'testsrc2', audio = 1, container = 'mp4', size = '320x180', rate = 10, gop = 2, bframes = false } = {}) {
   mkdirSync(path.dirname(file), { recursive: true });
   const source = color === 'testsrc2' ? 'testsrc2=' : `color=c=${color}:`;
   const args = ['-f', 'lavfi', '-i', `${source}s=${size}:r=${rate}:d=${seconds}`];
@@ -24,7 +24,8 @@ function film(file, seconds, { color = 'testsrc2', audio = 1, container = 'mp4',
   }
   args.push('-map', '0:v');
   for (let index = 0; index < audio; index += 1) args.push('-map', `${index + 1}:a`);
-  args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', String(rate * 2));
+  args.push('-c:v', 'libx264', '-preset', bframes ? 'veryfast' : 'ultrafast', '-pix_fmt', 'yuv420p', '-g', String(rate * gop));
+  if (bframes) args.push('-bf', '3', '-sc_threshold', '0');
   if (audio > 0) {
     // AC-3 in an MKV is what phone browsers cannot play; AAC in an MP4 is
     // what they can.
@@ -68,7 +69,9 @@ export function makeLibrary(root) {
   image(path.join(second, 'poster.jpg'), 'teal', '200x300');
 
   const mkv = path.join(movies, 'Matroska Feature (1999)');
-  film(path.join(mkv, 'Matroska Feature (1999).mkv'), 360, { container: 'mkv', audio: 2, color: 'purple' });
+  // Encoded as films are: B-frames and a keyframe only every ten seconds,
+  // so a stream that starts part-way begins well before the point asked for.
+  film(path.join(mkv, 'Matroska Feature (1999).mkv'), 360, { container: 'mkv', audio: 2, color: 'purple', gop: 10, bframes: true });
   image(path.join(mkv, 'poster.jpg'), 'purple', '200x300');
 
   const evil = path.join(movies, '<img src=x onerror=alert(1)> (2005)');

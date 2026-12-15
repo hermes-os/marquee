@@ -5,15 +5,26 @@
 //
 // The stream keeps the file's own timestamps, so the element's timeline is
 // the film's: `currentTime` is the position and a seek inside what is
-// buffered needs nothing from the server. A seek outside it starts a new
-// stream there. Reading stops while a minute is buffered ahead, which holds
-// the server's encoder through TCP, so a paused player costs nothing. A
-// connection that breaks (a tunnel's idle cut, a restarted server) is opened
-// again at the end of the buffer once playback needs more.
+// buffered needs nothing from the server.
+//
+// One stream is read at a time, and only while it feeds the playhead: it
+// extends the buffered range playback is in, or is about to fill the hole a
+// seek landed in. Reading pauses while a minute is buffered ahead, which
+// holds the server's encoder through TCP, so a paused player costs nothing.
+// A stream that no longer feeds the playhead (the viewer skipped back into
+// an older range) is dropped, and a new one opens at the end of the
+// playhead's range once less than REFILL_BELOW_S is left there. Opening a
+// stream drops what is buffered after its start: the stream would write
+// over it anyway, and a stream that stops part-way through old data leaves
+// a hole up to the old data's next keyframe. A connection that breaks (a
+// tunnel's idle cut, a restarted server) is opened again the same way.
 
 const AHEAD_S = 60;
 const REFILL_BELOW_S = 20;
 const KEEP_BEHIND_S = 30;
+// Chromium does not play from just in front of a buffered range: a playhead
+// up to this far before one is moved into it.
+const NUDGE_S = 0.5;
 const MAX_FAILURES = 5;
 const TICK_MS = 1000;
 const MAX_INIT_BYTES = 4 * 1024 * 1024;
@@ -65,14 +76,126 @@ export function codecsOf(bytes) {
   return codecs.join(',');
 }
 
-function concat(a, b) {
-  const joined = new Uint8Array(a.length + b.length);
-  joined.set(a, 0);
-  joined.set(b, a.length);
-  return joined;
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// Cuts the stream's bytes into the pieces MSE is given one at a time: the
+// init segment (everything up to and including moov) and then each
+// fragment (up to and including its mdat). Reading is held between
+// fragments, so what is buffered ahead does not depend on how the network
+// happened to chunk the bytes.
+export class Boxes {
+  constructor() {
+    this.parts = []; // the piece so far
+    this.partsLength = 0;
+    this.head = new Uint8Array(16); // the next box's header, as it arrives
+    this.headLength = 0;
+    this.type = '';
+    this.remaining = 0; // body bytes of the current box still to come
+  }
+
+  get pending() {
+    return this.partsLength + this.headLength;
+  }
+
+  push(chunk) {
+    const pieces = [];
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (this.remaining > 0) {
+        const take = Math.min(this.remaining, chunk.length - offset);
+        this.keep(chunk.subarray(offset, offset + take));
+        offset += take;
+        this.remaining -= take;
+        if (this.remaining === 0) this.boxDone(pieces);
+        continue;
+      }
+      const want = this.headLength < 8 ? 8 : 16;
+      const take = Math.min(want - this.headLength, chunk.length - offset);
+      this.head.set(chunk.subarray(offset, offset + take), this.headLength);
+      this.headLength += take;
+      offset += take;
+      if (this.headLength < want) continue;
+      const view = new DataView(this.head.buffer);
+      let size = view.getUint32(0);
+      if (size === 1 && this.headLength < 16) continue; // a 64-bit size follows
+      if (size === 1) size = view.getUint32(8) * 2 ** 32 + view.getUint32(12);
+      if (size < this.headLength) throw Object.assign(new Error('The stream is not one this player understands.'), { fatal: true });
+      this.type = fourcc(this.head, 4);
+      this.keep(this.head.slice(0, this.headLength));
+      this.remaining = size - this.headLength;
+      this.headLength = 0;
+      if (this.remaining === 0) this.boxDone(pieces);
+    }
+    return pieces;
+  }
+
+  keep(bytes) {
+    this.parts.push(bytes.slice());
+    this.partsLength += bytes.length;
+  }
+
+  boxDone(pieces) {
+    if (this.type !== 'moov' && this.type !== 'mdat') return;
+    const piece = new Uint8Array(this.partsLength);
+    let at = 0;
+    for (const part of this.parts) {
+      piece.set(part, at);
+      at += part.length;
+    }
+    pieces.push(piece);
+    this.parts = [];
+    this.partsLength = 0;
+  }
 }
 
-const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+// ------------------------------------------------------------ decisions
+// Pure, so the unit tests can walk them: `ranges` is the buffered ranges as
+// [[start, end], ...] in order, `stream` the one being read ({ start,
+// reached }) or null, `endAt` where the file ends once a stream reached it.
+
+export function rangesOf(timeRanges) {
+  const ranges = [];
+  for (let index = 0; index < timeRanges.length; index += 1) ranges.push([timeRanges.start(index), timeRanges.end(index)]);
+  return ranges;
+}
+
+export function rangeAt(ranges, time) {
+  return ranges.find(([start, end]) => time >= start && time <= end) || null;
+}
+
+// Whether the stream being read is what playback needs next: what it has
+// written (from its start to where it has reached) is, or runs on from, the
+// range the playhead is in; or the playhead stands in a hole the stream is
+// about to fill (a seek it was opened for, or just past what it delivered).
+export function feeds(ranges, time, stream) {
+  if (!stream) return false;
+  const range = rangeAt(ranges, time);
+  if (range) return range[0] <= Math.max(stream.reached, stream.start) + 0.5 && range[1] >= stream.start - 0.5;
+  return time >= stream.start - 1 && time <= Math.max(stream.reached, stream.start) + 3;
+}
+
+// What to do now: `nudge` moves the playhead over a small hole into the
+// range after it (Chromium does not play across one), `stop` drops the
+// stream being read, `open` starts a stream there. `stalled` says playback
+// is waiting for data.
+export function plan(ranges, time, stream, endAt = Infinity, stalled = false) {
+  const range = rangeAt(ranges, time);
+  const from = range ? range[1] : time;
+  if (!range || (stalled && range[1] - time < 0.3)) {
+    const next = ranges.find(([start]) => start > time && start - from <= NUDGE_S);
+    if (next) return { nudge: next[0] + 0.01 };
+  }
+  if (feeds(ranges, time, stream)) return {};
+  const decision = stream ? { stop: true } : {};
+  if (range && (range[1] >= endAt - 0.5 || range[1] - time >= REFILL_BELOW_S)) return decision;
+  decision.open = from;
+  return decision;
+}
+
+// Whether a stream that feeds the playhead should wait before reading on.
+export function holds(stream, time) {
+  return stream.reached - time > AHEAD_S;
+}
 
 export class Fmp4Stream {
   // `urlFor(seconds)` is the stream's URL from that point. `onFatal(message)`
@@ -85,6 +208,7 @@ export class Fmp4Stream {
     this.mediaSource = null;
     this.buffer = null;
     this.objectUrl = '';
+    this.started = false;
     this.closed = false;
     this.generation = 0;
     this.controller = null;
@@ -93,9 +217,8 @@ export class Fmp4Stream {
     this.failures = 0;
     this.retryAt = 0;
     this.opens = 0;
-    this.initBytes = new Uint8Array(0);
     this.needsReset = false;
-    this.onSeeking = () => this.seeked();
+    this.onSeeking = () => this.tick(true);
     this.onWaiting = () => this.tick();
     this.timer = 0;
   }
@@ -113,7 +236,8 @@ export class Fmp4Stream {
       this.video.src = this.objectUrl;
     }
     this.mediaSource.addEventListener('sourceopen', () => {
-      if (this.closed || this.buffer) return;
+      if (this.closed || this.started) return;
+      this.started = true;
       if (this.durationS > 0) {
         try { this.mediaSource.duration = this.durationS; } catch { /* set once data says */ }
       }
@@ -127,8 +251,7 @@ export class Fmp4Stream {
 
   close() {
     this.closed = true;
-    this.generation += 1;
-    if (this.controller) this.controller.abort();
+    this.stop();
     clearInterval(this.timer);
     this.video.removeEventListener('seeking', this.onSeeking);
     this.video.removeEventListener('waiting', this.onWaiting);
@@ -137,67 +260,63 @@ export class Fmp4Stream {
   }
 
   debug() {
-    return { reading: Boolean(this.active && !this.active.done), opens: this.opens, failures: this.failures, start: this.active ? this.active.start : null };
+    return {
+      reading: Boolean(this.reading()), opens: this.opens, failures: this.failures,
+      start: this.active ? this.active.start : null, reached: this.active ? this.active.reached : null,
+      buffered: this.ranges(),
+    };
   }
 
-  // ------------------------------------------------------------ buffered
+  ranges() {
+    return rangesOf(this.buffer ? this.buffer.buffered : this.video.buffered);
+  }
 
-  rangeAt(time, tolerance = 0.3) {
-    const ranges = this.buffer ? this.buffer.buffered : this.video.buffered;
-    for (let index = 0; index < ranges.length; index += 1) {
-      if (time >= ranges.start(index) - tolerance && time <= ranges.end(index)) {
-        return { start: ranges.start(index), end: ranges.end(index) };
-      }
+  stalled() {
+    return !this.video.paused && this.video.readyState < 3; // HAVE_FUTURE_DATA
+  }
+
+  reading() {
+    return this.active && !this.active.done ? this.active : null;
+  }
+
+  // Looks at where playback stands and acts on `plan`. A seek acts at once;
+  // the timer and `waiting` wait out a broken connection's back-off.
+  tick(seeking = false) {
+    if (this.closed || !this.started) return;
+    if (!seeking && Date.now() < this.retryAt) return;
+    const time = this.video.currentTime;
+    const decision = plan(this.ranges(), time, this.reading(), this.endAt, this.stalled());
+    if (decision.nudge !== undefined) {
+      this.video.currentTime = decision.nudge;
+      return;
     }
-    return null;
-  }
-
-  ahead() {
-    const range = this.rangeAt(this.video.currentTime);
-    return range ? range.end - this.video.currentTime : 0;
-  }
-
-  // A seek is served by what is buffered, or by the stream being read when
-  // it lands where that stream is about to deliver.
-  covers(time) {
-    if (this.rangeAt(time)) return true;
-    const stream = this.active;
-    if (!stream || stream.done) return false;
-    if (stream.reached <= stream.start + 0.01) return Math.abs(time - stream.start) < 1;
-    return time >= stream.reached - 0.5 && time <= stream.reached + 3;
-  }
-
-  seeked() {
-    if (this.closed) return;
-    const time = this.video.currentTime;
-    if (!this.covers(time)) this.open(time);
-  }
-
-  // Playback needs more and nothing is being read: carry on from the end of
-  // the buffer (after a connection broke) or from where playback stands.
-  tick() {
-    if (this.closed || !this.buffer || (this.active && !this.active.done)) return;
-    if (Date.now() < this.retryAt) return;
-    const time = this.video.currentTime;
-    const range = this.rangeAt(time);
-    if (range && range.end >= this.endAt - 0.5) return;
-    if (range && range.end - time >= REFILL_BELOW_S) return;
-    this.open(range ? range.end : time);
+    if (decision.open !== undefined) {
+      this.open(decision.open);
+    } else if (decision.stop) {
+      this.stop();
+    }
   }
 
   // ------------------------------------------------------------ reading
 
+  stop() {
+    this.generation += 1;
+    if (this.controller) this.controller.abort();
+    this.controller = null;
+    if (this.active) this.active.done = true;
+  }
+
   async open(at) {
     if (this.closed) return;
-    if (this.controller) this.controller.abort();
-    const generation = ++this.generation;
+    this.stop();
+    const generation = this.generation;
     const controller = new AbortController();
     this.controller = controller;
     const stream = { start: at, reached: at, done: false };
     this.active = stream;
     this.opens += 1;
     this.needsReset = Boolean(this.buffer);
-    if (!this.buffer) this.initBytes = new Uint8Array(0);
+    const boxes = new Boxes();
     const current = () => generation === this.generation && !this.closed;
     let response;
     try {
@@ -225,9 +344,13 @@ export class Fmp4Stream {
           this.finish();
           return;
         }
-        // eslint-disable-next-line no-await-in-loop
-        await this.append(value, stream, current);
+        for (const piece of boxes.push(value)) {
+          // eslint-disable-next-line no-await-in-loop
+          await this.append(piece, stream, current);
+          if (!current()) break;
+        }
         if (!current()) break;
+        if (!this.buffer && boxes.pending > MAX_INIT_BYTES) throw Object.assign(new Error('The stream is not one this player understands.'), { fatal: true });
       }
     } catch (error) {
       if (!current()) return;
@@ -265,34 +388,39 @@ export class Fmp4Stream {
     }
   }
 
-  async append(chunk, stream, current) {
-    let bytes = chunk;
+  // Appends one piece from `Boxes`: the init segment or one fragment.
+  async append(bytes, stream, current) {
     if (!this.buffer) {
-      this.initBytes = concat(this.initBytes, chunk);
-      const codecs = codecsOf(this.initBytes);
-      if (codecs === null) {
-        if (this.initBytes.length > MAX_INIT_BYTES) throw Object.assign(new Error('The stream is not one this player understands.'), { fatal: true });
-        return;
-      }
+      const codecs = codecsOf(bytes);
+      if (!codecs) throw Object.assign(new Error('The stream is not one this player understands.'), { fatal: true });
       try {
         this.buffer = this.mediaSource.addSourceBuffer(`video/mp4; codecs="${codecs}"`);
       } catch {
         throw Object.assign(new Error('This browser cannot play the converted stream.'), { fatal: true });
       }
-      bytes = this.initBytes;
-      this.initBytes = new Uint8Array(0);
     } else if (this.needsReset) {
-      // A new stream starts with its own init segment: the parser starts over.
+      // A new stream starts with its own init segment: the parser starts
+      // over, and what lies after the stream's start goes.
       await this.idle();
       if (!current()) return;
       if (this.mediaSource.readyState === 'open') this.buffer.abort();
       this.needsReset = false;
+      await this.removeAfter(stream.start);
+      if (!current()) return;
     }
-    while (current() && this.ahead() > AHEAD_S) {
+    // Read on only while this stream feeds the playhead, and no more than
+    // AHEAD_S in front of it.
+    for (;;) {
+      if (!current()) return;
+      const time = this.video.currentTime;
+      if (!feeds(this.ranges(), time, stream)) {
+        this.stop();
+        return;
+      }
+      if (!holds(stream, time)) break;
       // eslint-disable-next-line no-await-in-loop
       await sleep(500);
     }
-    if (!current()) return;
     await this.trimBehind();
     for (let attempt = 0; ; attempt += 1) {
       if (!current()) return;
@@ -316,32 +444,38 @@ export class Fmp4Stream {
     this.noteReached(stream);
   }
 
+  // The stream has written up to the end of the range that holds its
+  // start (the later one, when a range ended just before it). Where that
+  // range begins just after a waiting playhead (audio may begin a few
+  // hundredths after the point asked for), playback moves into it.
   noteReached(stream) {
-    const ranges = this.buffer.buffered;
-    for (let index = 0; index < ranges.length; index += 1) {
-      if (ranges.start(index) <= stream.start + 1 && ranges.end(index) >= stream.start) {
-        stream.reached = Math.max(stream.reached, ranges.end(index));
-        // Audio may begin a few hundredths after the point asked for; start
-        // inside the data rather than in front of it.
-        const time = this.video.currentTime;
-        if (ranges.start(index) > time && ranges.start(index) - time < 1 && Math.abs(time - stream.start) < 1) {
-          this.video.currentTime = ranges.start(index) + 0.01;
-        }
-        return;
-      }
-    }
+    const ranges = this.ranges();
+    const own = ranges.filter(([start, end]) => start <= stream.start + 1 && end >= stream.start).pop();
+    if (own) stream.reached = Math.max(stream.reached, own[1]);
+    const decision = plan(ranges, this.video.currentTime, stream, this.endAt, this.stalled());
+    if (decision.nudge !== undefined) this.video.currentTime = decision.nudge;
+  }
+
+  async removeAfter(time) {
+    const later = this.ranges().find(([start]) => start > time);
+    if (!later) return;
+    await this.idle();
+    try {
+      this.buffer.remove(later[0], Infinity);
+      await this.idle();
+    } catch { /* the source closed */ }
   }
 
   // Drops what lies more than `keep` seconds behind playback, once there is
   // at least `slack` seconds of it.
   async trimBehind(keep = KEEP_BEHIND_S, slack = KEEP_BEHIND_S) {
-    const ranges = this.buffer.buffered;
+    const ranges = this.ranges();
     if (ranges.length === 0) return;
     const until = this.video.currentTime - keep;
-    if (until - ranges.start(0) < slack) return;
+    if (until - ranges[0][0] < slack) return;
     await this.idle();
     try {
-      this.buffer.remove(ranges.start(0), until);
+      this.buffer.remove(ranges[0][0], until);
       await this.idle();
     } catch { /* the source closed */ }
   }
