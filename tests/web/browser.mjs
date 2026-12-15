@@ -1,0 +1,569 @@
+// The web client end to end in headless Chromium against a real
+// marquee-server (the binary's built-in copy of web/) and a stand-in Tape
+// Machine: pairing, profiles, every route at phone and tablet sizes (no
+// sideways scroll, 44 px touch targets, safe areas), direct and HLS playback
+// with subtitles and an audio switch, Next Episode and Still Watching, the
+// branching film, the Kids gate, the Cloud tab, offline reload, offline
+// progress, and recovery from damaged local storage. Screenshots go to
+// --shots.
+//
+// usage: node browser.mjs --server <marquee-server> --chromium <chromium>
+//                         --work <scratch dir> --shots <screenshot dir>
+//                         [--web-root <web/>, to try edits without a rebuild]
+
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { launchChromium } from './cdp.mjs';
+import { startFakeTapeMachine } from './fake-tape-machine.mjs';
+import { makeLibrary } from './fixtures.mjs';
+
+const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, value, index, all) => {
+  if (value.startsWith('--')) pairs.push([value.slice(2), all[index + 1]]);
+  return pairs;
+}, []));
+for (const required of ['server', 'chromium', 'work', 'shots']) {
+  if (!args[required]) {
+    console.error(`browser.mjs: --${required} is required`);
+    process.exit(1);
+  }
+}
+// Without a browser or ffmpeg the suite cannot run: report a skip (77), which
+// ctest shows as skipped rather than passed.
+const SKIP = 77;
+if (args.chromium.endsWith('-NOTFOUND')) {
+  console.log('SKIP: no chromium found');
+  process.exit(SKIP);
+}
+try {
+  execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+} catch {
+  console.log('SKIP: no ffmpeg found');
+  process.exit(SKIP);
+}
+
+const VIEWPORTS = [
+  { name: '320', width: 320, height: 568 },
+  { name: '360', width: 360, height: 740 },
+  { name: '390', width: 390, height: 844 },
+  { name: 'phone-landscape', width: 844, height: 390 },
+  { name: 'tablet', width: 820, height: 1180 },
+  { name: 'tablet-landscape', width: 1180, height: 820 },
+];
+const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const story = JSON.parse(readFileSync(path.join(repo, 'resources/interactive/bandersnatch.json'), 'utf8'));
+
+const work = path.resolve(args.work);
+const shots = path.resolve(args.shots);
+const dataRoot = path.join(work, 'data');
+mkdirSync(shots, { recursive: true });
+rmSync(dataRoot, { recursive: true, force: true });
+
+let step = 'setup';
+const log = (message) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${message}`);
+function check(condition, message) {
+  if (!condition) throw new Error(`check failed: ${message}`);
+}
+
+// ------------------------------------------------------------ the server
+
+class Server {
+  constructor(library, port = 0) {
+    this.library = library;
+    this.port = port;
+    this.output = '';
+  }
+
+  async start() {
+    this.output = '';
+    this.process = spawn(args.server, [
+      '--data-root', dataRoot, '--library', this.library.movies, '--tv-library', this.library.tv,
+      '--listen', '127.0.0.1', '--port', String(this.port), '--rescan-minutes', '0',
+      '--hls-idle-seconds', '20', '--name', 'Living Room',
+      ...(args['web-root'] ? ['--web-root', args['web-root']] : []),
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    this.process.stdout.on('data', (chunk) => { this.output += chunk; });
+    this.process.stderr.on('data', (chunk) => { this.output += chunk; });
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const match = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(this.output);
+      if (match) {
+        this.port = Number(match[1]);
+        this.url = `http://127.0.0.1:${this.port}`;
+        return this;
+      }
+      await sleep(100);
+    }
+    throw new Error(`marquee-server did not start:\n${this.output}`);
+  }
+
+  pairingCodes() {
+    return [...this.output.matchAll(/Pairing code for .*?: (\d{6})/g)].map((m) => m[1]);
+  }
+
+  async stop() {
+    const exited = new Promise((resolve) => this.process.once('exit', resolve));
+    this.process.kill('SIGTERM');
+    const timer = setTimeout(() => this.process.kill('SIGKILL'), 10000);
+    const code = await exited;
+    clearTimeout(timer);
+    return code;
+  }
+
+  encoders() {
+    // Every encoder writes under the data root's HLS cache.
+    try {
+      return execFileSync('pgrep', ['-f', `${dataRoot}/cache/hls`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+}
+
+async function api(server, token, pathname, init = {}) {
+  const response = await fetch(`${server.url}${pathname}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers || {}) } });
+  return response.json();
+}
+
+// ------------------------------------------------------------ page checks
+
+const LAYOUT_PROBE = `(() => {
+  const problems = [];
+  const width = window.innerWidth;
+  const scrollWidth = document.documentElement.scrollWidth;
+  if (scrollWidth !== width) problems.push('scrollWidth ' + scrollWidth + ' != innerWidth ' + width);
+  const describe = (el) => el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\\s+/).join('.') : '') + ' "' + (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 30) + '"';
+  const controls = document.querySelectorAll('a[href], button, input, select, textarea, [role=button], [role=slider], [tabindex]:not([tabindex="-1"])');
+  let counted = 0;
+  for (const el of controls) {
+    if (el.closest('[hidden]')) continue;
+    const style = getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') continue;
+    let target = el;
+    if (el.matches('input[type=checkbox], input[type=radio]') && el.closest('label')) target = el.closest('label');
+    const r = target.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    if (r.bottom <= 0) continue; // the skip link, parked above the page until focused
+    counted += 1;
+    if (r.width < 43.5 || r.height < 43.5) problems.push(describe(el) + ' is ' + Math.round(r.width) + 'x' + Math.round(r.height));
+  }
+  return { problems, counted };
+})()`;
+
+async function checkLayout(page, label) {
+  const result = await page.eval(LAYOUT_PROBE);
+  check(result.counted > 0, `${label}: no controls found`);
+  check(result.problems.length === 0, `${label}: ${result.problems.join('; ')}`);
+}
+
+async function settle(page) {
+  await page.eval('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  await sleep(150);
+}
+
+async function route(page, hash) {
+  await page.eval(`location.hash = ${JSON.stringify(hash)}`);
+  await page.waitFor(`location.hash === ${JSON.stringify(hash)} && document.getElementById('main').children.length > 0`);
+  await settle(page);
+}
+
+const player = (expression) => `window.marquee.state.player && (${expression})`;
+
+// Shows the player's HUD with a tap on an empty part of the picture (the
+// centre holds Play/Pause), unless it is already showing.
+async function showHud(page) {
+  if (await page.eval(`document.querySelector('.player').classList.contains('hud-visible')`)) return;
+  const { width, height } = await page.eval(`({ width: innerWidth, height: innerHeight })`);
+  await page.tapAt(width / 2, height * 0.3);
+  await page.waitFor(`document.querySelector('.player').classList.contains('hud-visible')`);
+}
+
+// ------------------------------------------------------------ the run
+
+async function main() {
+  step = 'library';
+  log('building the synthetic library');
+  const library = makeLibrary(path.join(work, 'library'));
+  const server = await new Server(library).start();
+  const tape = await startFakeTapeMachine();
+  log(`marquee-server on ${server.url}, Tape Machine stand-in on ${tape.url}`);
+  const browser = await launchChromium(args.chromium, path.join(work, 'chromium-profile'));
+  const page = await browser.newPage();
+  let failed = null;
+  try {
+    await run(page, server, tape, library);
+  } catch (error) {
+    failed = error;
+    try {
+      await page.screenshot(path.join(shots, `failure-${step.replace(/\W+/g, '-')}.png`));
+    } catch { /* the page may be gone */ }
+  }
+  if (page.exceptions.length > 0 && !failed) failed = new Error(`uncaught page exceptions: ${page.exceptions.join('\n')}`);
+  if (page.dialogs.length > 0 && !failed) failed = new Error(`unexpected dialogs (script injection?): ${page.dialogs.join(', ')}`);
+  await browser.close();
+  await tape.close();
+  if (server.process.exitCode === null) await server.stop();
+  if (failed) {
+    console.error(`FAILED at step "${step}": ${failed.stack || failed}`);
+    console.error(`page console (last 20):\n${page.console.slice(-20).join('\n')}`);
+    console.error(`server output (last 3000 chars):\n${server.output.slice(-3000)}`);
+    process.exit(1);
+  }
+  log('all browser checks passed');
+}
+
+async function run(page, server, tape, library) {
+  // ---------------------------------------------------------- pairing
+  step = 'connect and pair';
+  await page.viewport(390, 844);
+  await page.goto(`${server.url}/`);
+  await page.waitFor(`document.querySelector('input[name=server]') && document.querySelector('input[name=server]').value === ${JSON.stringify(server.url)}`,
+    { message: 'the connect form, prefilled with this server' });
+  await page.screenshot(path.join(shots, 'connect.png'));
+  await page.tap('button[type=submit]');
+  await page.waitFor(`location.hash === '#/pair'`);
+  await page.waitFor('true');
+  const deadline = Date.now() + 5000;
+  while (server.pairingCodes().length === 0 && Date.now() < deadline) await sleep(100);
+  const code = server.pairingCodes().at(-1);
+  check(code, 'the server printed a pairing code');
+  await page.type('.code-input', code === '000000' ? '111111' : '000000');
+  await page.tap('button[type=submit]');
+  await page.waitFor(`document.querySelector('.form-error') && /not right/.test(document.querySelector('.form-error').textContent)`, { message: 'a wrong code is refused' });
+  await page.type('.code-input', code);
+  await page.screenshot(path.join(shots, 'pair.png'));
+  await page.tap('button[type=submit]');
+  await page.waitFor(`document.querySelectorAll('.profile-button').length === 2`, { message: 'the profile picker' });
+  const prefs = JSON.parse(await page.eval(`localStorage.getItem('marquee.v1.prefs')`));
+  const token = prefs.servers[0].token;
+  check(token && token.startsWith('mq_'), 'the device token is kept');
+  const profiles = (await api(server, token, '/api/v1/profiles')).profiles;
+  const mainProfile = profiles.find((p) => !p.kids);
+  const kidsProfile = profiles.find((p) => p.kids);
+
+  step = 'main profile home';
+  await page.tap('.profile-button');
+  await page.waitFor(`location.hash === '#/home' && document.querySelectorAll('.row').length >= 3`, { message: 'Home rows' });
+  await page.waitFor(`navigator.serviceWorker.controller !== null`, { timeout: 20000, message: 'the service worker controls the page' });
+  const ids = await page.eval(`(() => {
+    const titles = Object.values(window.marquee.state.snapshot.titles);
+    const find = (name) => titles.find((t) => t.title === name || t.episode_title === name);
+    return {
+      big: find('Big Test Movie').id, another: find('Another Feature').id, mkv: find('Matroska Feature').id,
+      cartoon: find('Cartoon Adventure').id, bander: find('Black Mirror Bandersnatch').id,
+      evil: find('<img src=x onerror=alert(1)>').id,
+      episodes: titles.filter((t) => t.kind === 'episode').sort((a, b) => a.episode - b.episode).map((t) => t.id),
+      show: Object.keys(window.marquee.state.snapshot.shows)[0],
+    };
+  })()`);
+  check(ids.episodes.length === 5, 'five episodes in the catalog');
+  const catalogText = await page.eval(`JSON.stringify(window.marquee.state.snapshot)`);
+  check(!catalogText.includes(library.movies) && !catalogText.includes(work), 'no filesystem path reaches the client');
+
+  // ---------------------------------------------------------- XSS
+  step = 'title text is never markup';
+  await route(page, '#/movies');
+  await page.waitFor(`[...document.querySelectorAll('.card-title')].some((el) => el.textContent === '<img src=x onerror=alert(1)>')`, { message: 'the hostile title rendered as text' });
+  check(await page.eval(`document.querySelectorAll('img[src="x"], img[onerror]').length === 0`), 'no injected image element');
+  await route(page, `#/title/${ids.evil}`);
+  check(await page.eval(`document.querySelector('.details-title').textContent === '<img src=x onerror=alert(1)>'`), 'details title as text');
+  await route(page, '#/search?q=onerror');
+  await page.waitFor(`document.querySelectorAll('.grid .card').length === 1`);
+  check(await page.eval(`document.querySelectorAll('img[src="x"], img[onerror]').length === 0`), 'no injected image in search');
+  await sleep(300);
+  check(page.dialogs.length === 0, 'no alert ran');
+
+  // ---------------------------------------------------------- layout
+  step = 'layout at every size';
+  const routes = ['#/home', '#/movies', '#/shows', `#/show/${ids.show}`, `#/title/${ids.big}`, `#/title/${ids.episodes[0]}`,
+    '#/search?q=feature', '#/settings', '#/profiles'];
+  for (const viewport of VIEWPORTS) {
+    await page.viewport(viewport.width, viewport.height);
+    for (const hash of routes) {
+      await route(page, hash);
+      if (hash === '#/profiles') await page.waitFor(`document.querySelectorAll('.profile-button').length === 2`);
+      await checkLayout(page, `${viewport.name} ${hash}`);
+    }
+    await route(page, '#/home');
+    await sleep(600);
+    await page.screenshot(path.join(shots, `home-${viewport.name}.png`));
+    log(`layout ok at ${viewport.name} (${viewport.width}x${viewport.height})`);
+  }
+  await page.viewport(390, 844);
+  await route(page, '#/home');
+
+  step = 'safe areas';
+  let insetsApplied = false;
+  try {
+    await page.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34, left: 0, right: 0 } });
+    insetsApplied = true;
+  } catch { /* an older Chromium has no override */ }
+  if (insetsApplied) {
+    await settle(page);
+    const insets = await page.eval(`({
+      top: parseFloat(getComputedStyle(document.getElementById('topbar')).paddingTop),
+      bottom: parseFloat(getComputedStyle(document.getElementById('tabs')).paddingBottom),
+      tabsBottom: document.getElementById('tabs').getBoundingClientRect().bottom,
+      height: innerHeight,
+    })`);
+    check(insets.top >= 47, `the top bar clears the notch (padding ${insets.top})`);
+    check(insets.bottom >= 34, `the tab bar clears the home indicator (padding ${insets.bottom})`);
+    await checkLayout(page, 'safe areas');
+    await page.screenshot(path.join(shots, 'safe-area-390.png'));
+    await page.send('Emulation.setSafeAreaInsetsOverride', { insets: {} });
+  } else {
+    const css = await page.eval(`fetch('css/app.css').then((r) => r.text())`);
+    check(css.includes('safe-area-inset-bottom') && css.includes('safe-area-inset-top'), 'safe-area insets are in the stylesheet');
+    log('safe-area override unavailable; checked the stylesheet instead');
+  }
+
+  // ---------------------------------------------------------- direct play
+  step = 'direct playback';
+  await route(page, `#/title/${ids.big}`);
+  await page.tap('.details-actions a.btn-primary');
+  await page.waitFor(player(`window.marquee.state.player.video.currentTime > 1.5`), { timeout: 30000, message: 'direct play advancing' });
+  check(await page.eval(`window.marquee.state.player.debug().mode === 'direct'`), 'an MP4 plays directly');
+  check(await page.eval(`navigator.mediaSession.metadata && navigator.mediaSession.metadata.title === 'Big Test Movie'`), 'lock-screen metadata');
+  check(await page.eval(`navigator.mediaSession.playbackState === 'playing'`), 'lock-screen state');
+  await showHud(page);
+  await checkLayout(page, 'player HUD 390');
+  const before = await page.eval(`window.marquee.state.player.debug().position`);
+  await page.tap('button[aria-label="Forward 30 seconds"]');
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${before + 25}`), { message: '+30 s' });
+  const afterForward = await page.eval(`window.marquee.state.player.debug().position`);
+  await page.tap('button[aria-label="Back 10 seconds"]');
+  await page.waitFor(player(`window.marquee.state.player.debug().position < ${afterForward - 7}`), { message: '-10 s' });
+  // Holding Right past half a second scrubs instead of skipping once.
+  const beforeHold = await page.eval(`window.marquee.state.player.debug().position`);
+  await page.key('ArrowRight', { holdMs: 1600 });
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${beforeHold + 40}`), { message: 'hold-to-scrub moved more than one skip' });
+  // Subtitles: the sidecar, as plain text.
+  await page.eval(`window.marquee.state.player.video.currentTime = 5`);
+  await page.tap('button[aria-label="Subtitles and audio"]');
+  await page.waitFor(`!document.querySelector('.track-menu').hidden`);
+  await checkLayout(page, 'track menu 390');
+  await page.eval(`[...document.querySelectorAll('.track-menu .menu-item')].find((b) => b.textContent === 'English').click()`);
+  await page.waitFor(`document.querySelector('.player-subtitles').textContent.includes('Hello from the subtitles')`, { message: 'the first cue' });
+  await page.eval(`window.marquee.state.player.video.currentTime = 45`);
+  await page.waitFor(`document.querySelector('.player-subtitles').textContent === 'Still subtitled here'`, { message: 'the second cue, tags stripped' });
+  await page.screenshot(path.join(shots, 'playback-direct-subtitles.png'));
+  // Back: the menu first, then the HUD, then the player.
+  await page.tap('button[aria-label="Subtitles and audio"]');
+  await page.waitFor(`!document.querySelector('.track-menu').hidden`);
+  await page.key('Escape');
+  await page.waitFor(`document.querySelector('.track-menu').hidden`);
+  check(await page.eval(`Boolean(window.marquee.state.player)`), 'Back closed only the menu');
+  await page.eval(`window.marquee.state.player.video.play()`);
+  await showHud(page);
+  await page.key('Escape');
+  await page.waitFor(`!document.querySelector('.player').classList.contains('hud-visible')`);
+  check(await page.eval(`Boolean(window.marquee.state.player)`), 'Back hid only the HUD');
+  // A resume point, then leave: it is kept and reaches the server.
+  await page.eval(`window.marquee.state.player.video.currentTime = 150`);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > 150`));
+  await page.key('Escape');
+  await page.waitFor(`!window.marquee.state.player && !document.querySelector('.player')`, { message: 'the player closed' });
+  await page.waitFor(`location.hash === '#/title/${ids.big}'`, { message: 'back on the details page' });
+  let synced = null;
+  for (let attempt = 0; attempt < 50 && !synced; attempt += 1) {
+    const state = await api(server, token, `/api/v1/profiles/${mainProfile.id}/watch-state`);
+    synced = state.entries.find((e) => e.id === ids.big && e.position_ms >= 150000 && !e.watched);
+    if (!synced) await sleep(200);
+  }
+  check(synced, 'the resume point reached the server');
+  await page.waitFor(`document.querySelector('.details-actions a.btn-primary').textContent.startsWith('Resume')`, { message: 'Resume offered' });
+
+  // ---------------------------------------------------------- HLS
+  step = 'HLS playback and an audio switch';
+  await route(page, `#/title/${ids.mkv}`);
+  await page.tap('.details-actions a.btn-primary');
+  await page.waitFor(player(`window.marquee.state.player.debug().mode === 'hls' && window.marquee.state.player.video.currentTime > 1`), { timeout: 45000, message: 'HLS playing' });
+  await showHud(page);
+  await page.screenshot(path.join(shots, 'playback-hls.png'));
+  await page.tap('button[aria-label="Subtitles and audio"]');
+  await page.waitFor(`document.querySelectorAll('.track-menu .menu-item').length === 3`, { message: 'Off, plus two audio tracks' });
+  await page.eval(`[...document.querySelectorAll('.track-menu .menu-item')].find((b) => b.textContent.startsWith('spa')).click()`);
+  await page.waitFor(player(`window.marquee.state.player.debug().audioIndex === 1 && window.marquee.state.player.video.currentTime > 0.5`), { timeout: 45000, message: 'the second audio track playing' });
+  await showHud(page);
+  await page.tap('button[aria-label="Back"]');
+  await page.waitFor(`!window.marquee.state.player`);
+  for (let attempt = 0; attempt < 50 && server.encoders().length > 0; attempt += 1) await sleep(200);
+  check(server.encoders().length === 0, `no encoder left after leaving the player (${server.encoders().join(',')})`);
+
+  // ---------------------------------------------------------- next episode
+  step = 'Next Episode and Still Watching';
+  await route(page, `#/show/${ids.show}`);
+  await page.tap('.details-actions a.btn-primary');
+  await page.waitFor(player(`window.marquee.state.player.video.currentTime > 0.5`), { timeout: 30000 });
+  for (let advance = 1; advance <= 3; advance += 1) {
+    await page.eval(`(() => { const v = window.marquee.state.player.video; v.currentTime = v.duration - 0.5; return true; })()`);
+    await page.waitFor(`!document.querySelector('.next-card').hidden && document.querySelector('.next-card').dataset.kind === 'next'`, { message: `the Next Episode card (${advance})` });
+    if (advance === 1) await page.screenshot(path.join(shots, 'next-episode.png'));
+    await page.waitFor(`location.hash === '#/play/${ids.episodes[advance]}'`, { timeout: 20000, message: `autoplay into episode ${advance + 1}` });
+    // The new episode's own file, not the last frames of the one before.
+    await page.waitFor(player(`window.marquee.state.player.video.currentSrc.includes('${ids.episodes[advance]}') && window.marquee.state.player.video.currentTime > 0.3`), { timeout: 20000 });
+  }
+  await page.eval(`(() => { const v = window.marquee.state.player.video; v.currentTime = v.duration - 0.5; return true; })()`);
+  await page.waitFor(`!document.querySelector('.next-card').hidden && document.querySelector('.next-card').dataset.kind === 'still-watching'`, { timeout: 20000, message: 'Are you still watching?' });
+  await sleep(11000);
+  check(await page.eval(`location.hash === '#/play/${ids.episodes[3]}'`), 'no autoplay past the question');
+  await page.screenshot(path.join(shots, 'still-watching.png'));
+  await page.eval(`[...document.querySelectorAll('.next-card button')].find((b) => b.textContent === 'Continue').click()`);
+  await page.waitFor(`location.hash === '#/play/${ids.episodes[4]}'`);
+  await showHud(page);
+  await page.tap('button[aria-label="Back"]');
+  await page.waitFor(`!window.marquee.state.player`);
+
+  // ---------------------------------------------------------- story
+  step = 'branching film';
+  const firstChoice = story.segments['1A'].moments.find((m) => m.kind === 'choice');
+  await route(page, `#/title/${ids.bander}`);
+  check(await page.eval(`Boolean(document.querySelector('.story-note'))`), 'the details page says it is interactive');
+  await page.tap('.details-actions a.btn-primary');
+  await page.waitFor(player(`window.marquee.state.player.debug().story === '1A' && window.marquee.state.player.video.currentTime > 0.2`), { timeout: 30000, message: 'story mode at 1A' });
+  await page.eval(`window.marquee.state.player.video.currentTime = ${(firstChoice.display + 500) / 1000}`);
+  await page.waitFor(`!document.querySelector('.story-overlay').hidden && document.querySelectorAll('.story-choice').length === 2`, { timeout: 15000, message: 'the cereal choice' });
+  const labels = await page.eval(`[...document.querySelectorAll('.story-choice')].map((b) => b.textContent)`);
+  check(labels.join('|') === 'SUGAR PUFFS|FROSTIES', `choice labels ${labels}`);
+  await page.screenshot(path.join(shots, 'story-choice.png'));
+  await page.tap('.story-choice[data-index="1"]');
+  await page.waitFor(`document.querySelector('.story-overlay').hidden`, { message: 'the choice was taken' });
+  await page.eval(`window.marquee.state.player.video.currentTime = ${(story.segments['1A'].end - 600) / 1000}`);
+  await page.waitFor(player(`window.marquee.state.player.debug().story === '1D' && window.marquee.state.player.debug().position > 5440`), { timeout: 20000, message: 'FROSTIES jumped to 1D' });
+  await showHud(page);
+  await page.tap('button[aria-label="Back"]');
+  await page.waitFor(`!window.marquee.state.player`);
+  await route(page, `#/title/${ids.bander}`);
+  await page.tap('.details-actions a.btn-primary');
+  await page.waitFor(player(`window.marquee.state.player.debug().story === '1D' && window.marquee.state.player.debug().position > 5440`), { timeout: 30000, message: 'the story resumes at 1D for this profile' });
+  await showHud(page);
+  await page.tap('button[aria-label="Back"]');
+  await page.waitFor(`!window.marquee.state.player`);
+
+  // ---------------------------------------------------------- kids
+  step = 'the Kids profile';
+  await route(page, '#/profiles');
+  await page.waitFor(`document.querySelectorAll('.profile-button').length === 2`);
+  await page.eval(`[...document.querySelectorAll('.profile-button')].find((b) => b.textContent.includes('Kids')).click()`);
+  await page.waitFor(`location.hash === '#/home' && document.body.classList.contains('kids') && window.marquee.state.snapshot.cursor`, { message: 'Kids home' });
+  await page.waitFor(`document.querySelectorAll('.row .card').length > 0`);
+  const seen = await page.eval(`[...new Set([...document.querySelectorAll('[data-id]')].map((el) => el.dataset.id))]`);
+  check(seen.length > 0 && seen.every((id) => id === ids.cartoon), `Kids home shows only Kids titles (${seen})`);
+  check(await page.eval(`Object.keys(window.marquee.state.snapshot.titles).join() === ${JSON.stringify(ids.cartoon)}`), 'the Kids offline copy holds only Kids titles');
+  check(await page.eval(`![...document.querySelectorAll('.tab')].some((t) => t.textContent === 'Cloud')`), 'no Cloud tab for Kids');
+  await page.screenshot(path.join(shots, 'kids-home.png'));
+  for (const hash of [`#/title/${ids.big}`, `#/play/${ids.big}`, `#/show/${ids.show}`]) {
+    await route(page, hash);
+    check(await page.eval(`document.querySelector('.page-title') && document.querySelector('.page-title').textContent === 'Not here' && !window.marquee.state.player`), `${hash} is not reachable from Kids`);
+  }
+  await route(page, '#/search?q=big');
+  await page.waitFor(`document.querySelector('.empty') && document.querySelector('.empty').textContent === 'No matches.'`);
+  await route(page, '#/home');
+  await page.tap('.play-something');
+  await page.waitFor(player(`window.marquee.state.player.video.currentTime > 0.3`), { timeout: 30000, message: 'Play Something played' });
+  check(await page.eval(`location.hash === '#/play/${ids.cartoon}'`), 'Play Something chose the only Kids movie');
+  await showHud(page);
+  await page.tap('button[aria-label="Back"]');
+  await page.waitFor(`!window.marquee.state.player`);
+  const kidsCatalog = await api(server, token, '/api/v1/catalog', { headers: { 'X-Marquee-Profile': kidsProfile.id } });
+  check(kidsCatalog.titles.length === 1 && kidsCatalog.titles[0].id === ids.cartoon, 'the server filters for the Kids profile too');
+
+  // ---------------------------------------------------------- cloud
+  step = 'Tape Machine and the Cloud tab';
+  await route(page, '#/connect');
+  await page.type('input[name=server]', tape.url);
+  await page.tap('button[type=submit]');
+  await page.waitFor(`location.hash === '#/pair'`);
+  await page.type('.code-input', tape.code);
+  await page.tap('button[type=submit]');
+  await page.waitFor(`document.querySelectorAll('.profile-button').length === 2`);
+  await page.eval(`[...document.querySelectorAll('.profile-button')].find((b) => b.textContent.includes('Grown-up')).click()`);
+  await page.waitFor(`[...document.querySelectorAll('.tab')].some((t) => t.textContent === 'Cloud')`, { message: 'the Cloud tab' });
+  await route(page, '#/cloud');
+  await page.type('.search-input', 'found');
+  await page.tap('.search-form button[type=submit]');
+  await page.waitFor(`[...document.querySelectorAll('.list-title')].some((el) => el.textContent === 'Found Film')`);
+  await page.eval(`[...document.querySelectorAll('.list-row')].find((row) => row.textContent.includes('Found Film')).querySelector('button').click()`);
+  await page.waitFor(`[...document.querySelectorAll('.list-meta')].some((el) => /downloading · [3-9]0%/.test(el.textContent))`, { timeout: 15000, message: 'the queue shows the job advancing' });
+  check(tape.requests.length === 1 && tape.requests[0].title === 'Found Film', 'the request reached Tape Machine');
+  for (const viewport of [VIEWPORTS[0], VIEWPORTS[2], VIEWPORTS[4]]) {
+    await page.viewport(viewport.width, viewport.height);
+    await settle(page);
+    await checkLayout(page, `cloud ${viewport.name}`);
+  }
+  await page.viewport(390, 844);
+  await page.screenshot(path.join(shots, 'cloud.png'));
+  await page.eval(`document.querySelector('button[aria-label="Cancel Found Film"]').click()`);
+  await page.waitFor(`[...document.querySelectorAll('.list-meta')].some((el) => el.textContent.startsWith('cancelled'))`, { message: 'the job cancelled' });
+  check(tape.cancelled.includes('job-1'), 'the cancel reached Tape Machine');
+  // A Kids profile on the same Tape Machine has no Cloud tab.
+  await route(page, '#/profiles');
+  await page.eval(`[...document.querySelectorAll('.profile-button')].find((b) => b.textContent.includes('Little')).click()`);
+  await page.waitFor(`location.hash === '#/home' && document.body.classList.contains('kids')`);
+  check(await page.eval(`![...document.querySelectorAll('.tab')].some((t) => t.textContent === 'Cloud')`), 'no Cloud tab for a Kids profile on Tape Machine');
+  await page.eval(`location.hash = '#/cloud'`);
+  await page.waitFor(`location.hash === '#/home'`, { message: 'the Cloud route sends Kids home' });
+  // Back to the Marquee server, which remembers its profile.
+  await route(page, '#/settings');
+  await page.eval(`[...document.querySelectorAll('.list-row')].find((row) => row.textContent.includes('Living Room')).querySelector('button').click()`);
+  await page.waitFor(`window.marquee.state.server && window.marquee.state.server.url === ${JSON.stringify(server.url)} && location.hash === '#/home'`);
+  await page.waitFor(`window.marquee.state.profile && window.marquee.state.profile.id === ${JSON.stringify(kidsProfile.id)}`);
+  await route(page, '#/profiles');
+  await page.eval(`[...document.querySelectorAll('.profile-button')].find((b) => b.textContent.includes('Main')).click()`);
+  await page.waitFor(`location.hash === '#/home' && !document.body.classList.contains('kids') && Object.keys(window.marquee.state.snapshot.titles).length > 5`);
+
+  // ---------------------------------------------------------- offline
+  step = 'offline reload';
+  check(server.encoders().length === 0, 'no encoder running before the server stops');
+  const exitCode = await server.stop();
+  check(exitCode === 0, `the server stopped cleanly (${exitCode})`);
+  check(server.encoders().length === 0, 'no encoder outlived the server');
+  await page.reload();
+  await page.waitFor(`document.querySelectorAll('.row').length >= 3`, { timeout: 20000, message: 'the saved library after an offline reload' });
+  await page.waitFor(`[...document.querySelectorAll('.notice')].some((n) => n.textContent.includes("Can't reach"))`, { timeout: 20000, message: 'the unreachable notice' });
+  await page.screenshot(path.join(shots, 'offline-reload.png'));
+  await checkLayout(page, 'offline home 390');
+  await route(page, `#/title/${ids.another}`);
+  await page.waitFor(`[...document.querySelectorAll('.details-actions button')].some((b) => b.textContent === 'Mark Watched')`);
+  await page.eval(`[...document.querySelectorAll('.details-actions button')].find((b) => b.textContent === 'Mark Watched').click()`);
+  await page.waitFor(`window.marquee.state.progress[${JSON.stringify(ids.another)}] && window.marquee.state.progress[${JSON.stringify(ids.another)}].dirty === true`, { message: 'kept locally while offline' });
+  await page.reload();
+  await page.waitFor(`window.marquee.state.progress[${JSON.stringify(ids.another)}] && window.marquee.state.progress[${JSON.stringify(ids.another)}].watched === true`, { timeout: 20000, message: 'offline progress survives a reload' });
+  await page.tap(`a[href="#/play/${ids.another}"]`);
+  await page.waitFor(`document.querySelector('.player-status') && /can’t be reached/.test(document.querySelector('.player-status').textContent)`, { message: 'playing offline explains itself' });
+  await page.key('Escape');
+  await page.key('Escape');
+  await page.waitFor(`!window.marquee.state.player`);
+
+  step = 'progress made offline reaches the server';
+  await server.start();
+  await page.eval(`window.marquee.refresh()`);
+  let delivered = null;
+  for (let attempt = 0; attempt < 50 && !delivered; attempt += 1) {
+    const state = await api(server, token, `/api/v1/profiles/${mainProfile.id}/watch-state`);
+    delivered = state.entries.find((e) => e.id === ids.another && e.watched);
+    if (!delivered) await sleep(200);
+  }
+  check(delivered, 'the offline Mark Watched reached the server');
+  await page.waitFor(`![...document.querySelectorAll('.notice')].some((n) => n.textContent.includes("Can't reach"))`, { message: 'the notice goes when the server is back' });
+
+  // ---------------------------------------------------------- damaged storage
+  step = 'a damaged offline catalog is refetched';
+  const catalogKey = await page.eval(`'server:' + window.marquee.state.server.id + ':catalog:' + window.marquee.state.profile.id`);
+  await page.eval(`window.marquee.state.kv.set(${JSON.stringify(catalogKey)}, { titles: 'garbage' })`);
+  await route(page, '#/home');
+  await page.reload();
+  await page.waitFor(`document.querySelectorAll('.row').length >= 3 && Object.keys(window.marquee.state.snapshot.titles).length > 5`, { timeout: 20000, message: 'the catalog came back' });
+
+  step = 'damaged settings reset';
+  await page.eval(`localStorage.setItem('marquee.v1.prefs', '{broken')`);
+  await page.reload();
+  await page.waitFor(`location.hash === '#/connect' && [...document.querySelectorAll('.notice')].some((n) => n.textContent.includes('damaged'))`, { timeout: 20000, message: 'the reset is explained' });
+  await page.screenshot(path.join(shots, 'storage-recovered.png'));
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

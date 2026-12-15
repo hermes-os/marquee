@@ -62,6 +62,8 @@ Run one target with `ctest --test-dir build/v3-debug -R '<regex>'
 | Branching films (map, story rules, session, choice overlay, story places) | `^tst_story_engine$`, `^tst_story_playback$`, `^tst_playback$` |
 | Profiles and Kids content filtering | `^tst_profile_store$`, `^tst_profile_picker$`, `^tst_kids_content$` |
 | Search | `^tst_search_session$`, `^tst_search_screen$` |
+| Media server (`/api/v1`: pairing, catalog, Range, HLS, subtitles, story, watch state, Kids scope) | `^tst_media_server$` |
+| Web app (pure modules, then the whole app in headless Chromium against `marquee-server`; screenshots in `.local/shots/`) | `^web_unit$`, `^web_browser$` |
 
 Change-specific additions:
 
@@ -97,6 +99,11 @@ Change-specific additions:
 - Browse fixtures that need a window narrower than the compositor grants skip as
   an unsupported fixture rather than passing. Count skips; do not call a run
   with skips acceptance.
+- `web_browser` drives Chromium on Linux with phone and tablet viewports, touch
+  events and emulated safe areas, against a real `marquee-server` and a
+  synthetic library. It reports a skip without Chromium or ffmpeg. It proves
+  layout, flows, playback in Chromium's own decoders and offline behavior; it
+  says nothing about Safari, iOS full-screen video or a real lock screen.
 - `tests/support/GuiThreadIoProbe.hpp` counts the file system calls the GUI
   thread makes under a path, by defining the C library's `stat`, `open`,
   `opendir` and the like in the test executable, so Qt's own calls (Qt Quick

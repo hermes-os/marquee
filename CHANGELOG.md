@@ -6,6 +6,30 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- `marquee-server` serves the library to phones, tablets and TVs over the
+  shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full
+  or Kids devices, a catalog with no filesystem paths and a delta cursor,
+  artwork, subtitles as WebVTT, the Bandersnatch story map, direct play with
+  HTTP Range, and an on-demand ffmpeg HLS/AAC stream for files a phone cannot
+  play (the encoder stops when the viewer leaves, goes idle or the server
+  stops). Watch progress merges by time into the same rows the desktop app
+  reads, under the desktop's watched and resume rules. A Kids device or profile
+  sees only Kids titles on every route; a hidden title answers like a missing
+  one.
+- The Marquee web app runs on any phone or tablet browser and installs as an
+  app. The server serves it; it can also pair with other `/api/v1` servers
+  (another Marquee server or Tape Machine) over the LAN, Tailscale or an HTTPS
+  tunnel and switch between them. It has profiles with the Kids theme, Home
+  (hero, Continue Watching, Recently Watched, Play Something, genre rows),
+  Movies, TV Shows, Details and Search, and a touch player: -10 s and +30 s,
+  hold to scrub, a scrub bar, subtitle and audio pickers, Next Episode and Are
+  You Still Watching?, lock-screen controls, and Bandersnatch's choices. When
+  the server is Tape Machine, grown-up profiles get a Cloud tab to search,
+  request and follow downloads. The catalog and progress are kept offline:
+  with the server unreachable the app still browses, says so, and sends the
+  progress made meanwhile once the server is back. Damaged saved data is
+  dropped with a notice instead of breaking the app.
+
 - *Black Mirror: Bandersnatch* plays as a branching film from its all-segments
   master file (5:12:14, a file named "Black Mirror Bandersnatch (2018)"). At
   each choice point two labels appear over the bottom of the picture under a
