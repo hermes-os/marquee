@@ -10,9 +10,11 @@ intermediate version bump.
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full
   or Kids devices, a catalog with no filesystem paths and a delta cursor,
   artwork, subtitles as WebVTT, the Bandersnatch story map, direct play with
-  HTTP Range, and an on-demand ffmpeg HLS/AAC stream for files a phone cannot
-  play (the encoder stops when the viewer leaves, goes idle or the server
-  stops). Watch progress merges by time into the same rows the desktop app
+  HTTP Range, and on-demand ffmpeg conversion for files a phone cannot play,
+  as a fragmented MP4 sent as fast as the player reads it or as HLS (the
+  encoder pauses with the player and stops when the viewer leaves, goes idle
+  or the server stops). `marquee-server --revoke` unpairs a device on a
+  running server at once, and it stays unpaired. Watch progress merges by time into the same rows the desktop app
   reads, under the desktop's watched and resume rules. A Kids device or profile
   sees only Kids titles on every route; a hidden title answers like a missing
   one.
@@ -22,7 +24,9 @@ intermediate version bump.
   tunnel and switch between them. It has profiles with the Kids theme, Home
   (hero, Continue Watching, Recently Watched, Play Something, genre rows),
   Movies, TV Shows, Details and Search, and a touch player: -10 s and +30 s,
-  hold to scrub, a scrub bar, subtitle and audio pickers, Next Episode and Are
+  hold to scrub, a scrub bar, subtitle and audio pickers (an MKV or AC-3 file
+  plays converted through Media Source Extensions, pauses for as long as you
+  like and seeks anywhere), Next Episode and Are
   You Still Watching?, lock-screen controls, and Bandersnatch's choices. When
   the server is Tape Machine, grown-up profiles get a Cloud tab to search,
   request and follow downloads. The catalog and progress are kept offline:

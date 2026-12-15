@@ -37,9 +37,34 @@ struct HttpRequest
     }
 };
 
-/// What a handler answers. Either `body` holds the whole entity, or `file`
+/// An entity of unknown length, produced while it is sent (an encoder's
+/// output). The connection sends it with chunked transfer coding and reads
+/// only when the socket has room, so a client that stops reading stops the
+/// producer too. The connection owns it; dropping it ends the producer.
+class BodyStream : public QObject
+{
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+
+    /// Up to `maximum` of the bytes that are ready now.
+    virtual QByteArray read(qint64 maximum) = 0;
+    [[nodiscard]] virtual qint64 bytesReady() const = 0;
+    /// True once the producer finished cleanly and every byte was read.
+    [[nodiscard]] virtual bool atEnd() const = 0;
+
+signals:
+    /// More bytes are ready, or the end was reached.
+    void readyRead();
+    /// The producer broke off. The connection closes without the last
+    /// chunk, so the client sees a cut body rather than a short one.
+    void failed();
+};
+
+/// What a handler answers. Either `body` holds the whole entity, `file`
 /// streams `length` bytes from `offset` of an open device, so a film is never
-/// read into memory.
+/// read into memory, or `stream` produces an entity of unknown length.
 struct HttpResponse
 {
     int status{200};
@@ -48,6 +73,7 @@ struct HttpResponse
     std::shared_ptr<QIODevice> file;
     qint64 offset{0};
     qint64 length{0};
+    std::shared_ptr<BodyStream> stream;
     /// A HEAD answer: the headers of the GET, no entity.
     bool headOnly{false};
 
@@ -129,6 +155,7 @@ private:
     bool parseHead(qsizetype headEnd);
     void dispatch();
     void pumpFile();
+    void pumpStream();
     void finishResponse();
     void failAndClose(int status, const QString &message);
     void socketGone();
@@ -146,6 +173,8 @@ private:
     // The file being streamed.
     std::shared_ptr<QIODevice> m_file;
     qint64 m_fileRemaining{0};
+    // The entity being produced.
+    std::shared_ptr<BodyStream> m_stream;
 };
 
 /// Constant-time comparison: the time taken depends on the lengths only.

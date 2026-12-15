@@ -150,6 +150,22 @@ constexpr int kAdult = static_cast<int>(ProfileStore::Maturity::Adult);
     }
     return time.toUTC();
 }
+
+[[nodiscard]] MediaTools::EncodeRequest encodeRequest(const QJsonObject &info, const QString &titleId,
+                                                      const QString &deviceId, const QString &path,
+                                                      int audio, double start)
+{
+    MediaTools::EncodeRequest encode;
+    encode.titleId = titleId;
+    encode.deviceId = deviceId;
+    encode.path = path;
+    encode.audioIndex = audio;
+    encode.startSeconds = start;
+    // H.264 is sent as it is; anything else is encoded.
+    encode.copyVideo = info.value(QLatin1String("video")).toObject().value(QLatin1String("codec")).toString()
+        == QLatin1String("h264");
+    return encode;
+}
 } // namespace
 
 MediaServer::MediaServer(ServerOptions options, QObject *parent)
@@ -158,7 +174,7 @@ MediaServer::MediaServer(ServerOptions options, QObject *parent)
 {
     qRegisterMetaType<LibraryRootPaths>();
     qRegisterMetaType<QVector<MediaItem>>();
-    m_auth = std::make_unique<DeviceAuth>(QDir(AppPaths::dataDirectory()).filePath(QStringLiteral("server")));
+    m_auth = std::make_unique<DeviceAuth>(devicesDirectory());
     m_tools = new MediaTools(findProgram(m_options.ffmpeg, QStringLiteral("ffmpeg")),
                              findProgram(m_options.ffprobe, QStringLiteral("ffprobe")),
                              QDir(AppPaths::cacheDirectory()).filePath(QStringLiteral("hls")), this);
@@ -172,6 +188,11 @@ MediaServer::MediaServer(ServerOptions options, QObject *parent)
     if (map.open(QIODevice::ReadOnly)) {
         m_storyMap = map.readAll();
     }
+}
+
+QString MediaServer::devicesDirectory()
+{
+    return QDir(AppPaths::dataDirectory()).filePath(QStringLiteral("server"));
 }
 
 MediaServer::~MediaServer()
@@ -224,6 +245,18 @@ bool MediaServer::start(const QHostAddress &address, quint16 port)
         return false;
     }
     rescan();
+    // A device unpaired from the command line (another process) loses its
+    // running streams too, not only its next request.
+    m_revocations.setInterval(5'000);
+    connect(&m_revocations, &QTimer::timeout, this, [this] {
+        for (const QString &deviceId : m_tools->activeDevices()) {
+            if (!m_auth->device(deviceId)) {
+                qCInfo(logServer) << "server: device" << deviceId << "was unpaired; its streams stop";
+                m_tools->stopDevice(deviceId);
+            }
+        }
+    });
+    m_revocations.start();
     if (m_options.rescanMinutes > 0) {
         m_rescan.setInterval(m_options.rescanMinutes * 60 * 1000);
         connect(&m_rescan, &QTimer::timeout, this, &MediaServer::rescan);
@@ -432,7 +465,12 @@ void MediaServer::route(const HttpRequest &request, const std::shared_ptr<HttpEx
             reply(forbidden(QStringLiteral("Only a full device can remove another device.")));
             return;
         }
-        reply(m_auth->revoke(target) ? HttpResponse::json(200, "{\"revoked\":true}") : notFound());
+        if (!m_auth->revoke(target)) {
+            reply(notFound());
+            return;
+        }
+        m_tools->stopDevice(target);
+        reply(HttpResponse::json(200, "{\"revoked\":true}"));
         return;
     }
 
@@ -473,9 +511,14 @@ void MediaServer::route(const HttpRequest &request, const std::shared_ptr<HttpEx
             }
             if (rest.size() == 3 && rest.at(2) == QLatin1String("info") && method == "GET") {
                 m_tools->probe(title->item.absolutePath, [this, request, exchange](QJsonObject info) {
-                    info.insert(QStringLiteral("hls"), m_tools->hlsAvailable());
+                    info.insert(QStringLiteral("hls"), m_tools->encoderAvailable());
+                    info.insert(QStringLiteral("fmp4"), m_tools->encoderAvailable());
                     respond(request, exchange, ok(info));
                 });
+                return;
+            }
+            if (rest.size() == 3 && rest.at(2) == QLatin1String("fmp4") && method == "GET") {
+                fmp4Stream(request, exchange, caller, *title);
                 return;
             }
             if (rest.size() == 3 && rest.at(2) == QLatin1String("ticket") && method == "POST"
@@ -537,7 +580,8 @@ HttpResponse MediaServer::capabilities(const Caller &caller) const
         {QStringLiteral("name"), name},
         {QStringLiteral("api"), 1},
         {QStringLiteral("version"), QCoreApplication::applicationVersion()},
-        {QStringLiteral("hls"), m_tools->hlsAvailable()},
+        {QStringLiteral("hls"), m_tools->encoderAvailable()},
+        {QStringLiteral("fmp4"), m_tools->encoderAvailable()},
         {QStringLiteral("direct_play"), true},
         {QStringLiteral("subtitles"), QJsonArray{QStringLiteral("srt"), QStringLiteral("vtt")}},
         {QStringLiteral("story"), true},
@@ -797,10 +841,36 @@ HttpResponse MediaServer::ticket(const Caller &caller, const LibraryTitle &title
                 QStringLiteral("/api/v1/stream/%1/hls/master.m3u8").arg(title.id) + query}});
 }
 
+void MediaServer::fmp4Stream(const HttpRequest &request, const std::shared_ptr<HttpExchange> &exchange,
+                             const Caller &caller, const LibraryTitle &title)
+{
+    if (!m_tools->encoderAvailable()) {
+        respond(request, exchange,
+                HttpResponse::error(501, QStringLiteral("stream_unavailable"),
+                                    QStringLiteral("This server has no ffmpeg, so it plays files as they are.")));
+        return;
+    }
+    const QString deviceId = caller.device ? caller.device->id : caller.ticket->deviceId;
+    const int audio = std::max(0, request.query.queryItemValue(QStringLiteral("audio")).toInt());
+    const double start = std::max(0.0, request.query.queryItemValue(QStringLiteral("start")).toDouble());
+    const QString titleId = title.id;
+    const QString path = title.item.absolutePath;
+    m_tools->probe(path, [this, request, exchange, deviceId, audio, start, titleId, path](const QJsonObject &info) {
+        if (!exchange->isOpen()) {
+            return;
+        }
+        HttpResponse response;
+        response.setHeader("Content-Type", "video/mp4");
+        response.setHeader("Cache-Control", "no-store");
+        response.stream = m_tools->startStream(encodeRequest(info, titleId, deviceId, path, audio, start));
+        respond(request, exchange, std::move(response));
+    });
+}
+
 void MediaServer::hlsMaster(const HttpRequest &request, const std::shared_ptr<HttpExchange> &exchange,
                             const Caller &caller, const LibraryTitle &title)
 {
-    if (!m_tools->hlsAvailable()) {
+    if (!m_tools->encoderAvailable()) {
         respond(request, exchange,
                 HttpResponse::error(501, QStringLiteral("hls_unavailable"),
                                     QStringLiteral("This server has no ffmpeg, so it plays files as they are.")));
@@ -822,15 +892,7 @@ void MediaServer::hlsMaster(const HttpRequest &request, const std::shared_ptr<Ht
         if (!exchange->isOpen()) {
             return;
         }
-        MediaTools::HlsRequest hls;
-        hls.titleId = titleId;
-        hls.deviceId = deviceId;
-        hls.path = path;
-        hls.audioIndex = audio;
-        hls.startSeconds = start;
-        hls.copyVideo = info.value(QLatin1String("video")).toObject().value(QLatin1String("codec")).toString()
-            == QLatin1String("h264");
-        const QString session = m_tools->startHls(hls);
+        const QString session = m_tools->startHls(encodeRequest(info, titleId, deviceId, path, audio, start));
         exchange->onClosed([this, titleId, session] {
             // The player hung up before the stream was ready: nobody will
             // ask for its segments.
@@ -875,6 +937,11 @@ HttpResponse MediaServer::hlsFile(const HttpRequest &request, const LibraryTitle
                 rewritten += line + "?ticket=" + ticket + '\n';
             } else if (!line.isEmpty()) {
                 rewritten += line + '\n';
+            }
+            // A growing playlist is played from its start, not from its
+            // newest segment as a live one would be.
+            if (line.startsWith("#EXTM3U")) {
+                rewritten += "#EXT-X-START:TIME-OFFSET=0\n";
             }
         }
         HttpResponse response = HttpResponse::bytes(200, rewritten, "application/vnd.apple.mpegurl");

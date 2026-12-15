@@ -281,6 +281,7 @@ HttpConnection::HttpConnection(QTcpSocket *socket, const HttpHandler &handler, Q
     connect(socket, &QTcpSocket::bytesWritten, this, [this, idle] {
         idle->start();
         pumpFile();
+        pumpStream();
     });
     connect(socket, &QTcpSocket::disconnected, this, &HttpConnection::socketGone);
     connect(socket, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError error) {
@@ -305,12 +306,20 @@ void HttpConnection::socketGone()
         callback();
     }
     m_file.reset();
+    if (m_stream) {
+        m_stream->disconnect(this);
+        m_stream.reset();
+    }
     deleteLater();
 }
 
 void HttpConnection::closeNow()
 {
     m_file.reset();
+    if (m_stream) {
+        m_stream->disconnect(this);
+        m_stream.reset();
+    }
     m_socket->abort();
     socketGone();
 }
@@ -430,7 +439,9 @@ void HttpConnection::send(HttpResponse response)
         }
         head += name + ": " + value + "\r\n";
     }
-    if (!hasLength && response.status != 304 && response.status != 204) {
+    if (response.stream) {
+        head += "Transfer-Encoding: chunked\r\n";
+    } else if (!hasLength && response.status != 304 && response.status != 204) {
         head += "Content-Length: " + QByteArray::number(entityLength) + "\r\n";
     }
     head += m_keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
@@ -438,6 +449,16 @@ void HttpConnection::send(HttpResponse response)
     m_socket->write(head);
 
     const bool sendEntity = !response.headOnly && m_request.method != "HEAD";
+    if (sendEntity && response.stream) {
+        m_stream = std::move(response.stream);
+        connect(m_stream.get(), &BodyStream::readyRead, this, &HttpConnection::pumpStream);
+        // Queued: the producer may report its failure from inside a call
+        // that this connection made.
+        connect(m_stream.get(), &BodyStream::failed, this, &HttpConnection::closeNow,
+                Qt::QueuedConnection);
+        pumpStream();
+        return;
+    }
     if (sendEntity && response.file) {
         if (!response.file->seek(response.offset)) {
             closeNow();
@@ -471,6 +492,26 @@ void HttpConnection::pumpFile()
     }
     if (m_fileRemaining <= 0) {
         m_file.reset();
+        finishResponse();
+    }
+}
+
+void HttpConnection::pumpStream()
+{
+    if (!m_stream) {
+        return;
+    }
+    while (m_stream->bytesReady() > 0 && m_socket->bytesToWrite() < kHighWaterBytes) {
+        const QByteArray chunk = m_stream->read(kChunkBytes);
+        if (chunk.isEmpty()) {
+            break;
+        }
+        m_socket->write(QByteArray::number(chunk.size(), 16) + "\r\n" + chunk + "\r\n");
+    }
+    if (m_stream->atEnd()) {
+        m_stream->disconnect(this);
+        m_stream.reset();
+        m_socket->write("0\r\n\r\n");
         finishResponse();
     }
 }

@@ -3,9 +3,11 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QMessageAuthenticationCode>
 #include <QRandomGenerator>
 #include <QSaveFile>
@@ -86,6 +88,30 @@ DeviceAuth::DeviceAuth(QString directory)
     load();
 }
 
+QString DeviceAuth::devicesPath() const
+{
+    return QDir(m_directory).filePath(QStringLiteral("devices.json"));
+}
+
+DeviceAuth::FileStamp DeviceAuth::stamp() const
+{
+    const QFileInfo info(devicesPath());
+    if (!info.exists()) {
+        return {};
+    }
+    return {true, info.lastModified().toMSecsSinceEpoch(), info.size()};
+}
+
+void DeviceAuth::refresh() const
+{
+    // devices.json is the record. Another process (`marquee-server
+    // --revoke`) may have changed it since it was read; a stat per request
+    // notices.
+    if (stamp() != m_stamp) {
+        readDevices();
+    }
+}
+
 qint64 DeviceAuth::ticketLifetimeSeconds()
 {
     return kTicketLifetimeSeconds;
@@ -110,7 +136,14 @@ void DeviceAuth::load()
         }
     }
 
-    QFile file(QDir(m_directory).filePath(QStringLiteral("devices.json")));
+    readDevices();
+}
+
+void DeviceAuth::readDevices() const
+{
+    m_devices.clear();
+    m_stamp = stamp();
+    QFile file(devicesPath());
     if (!file.exists()) {
         return;
     }
@@ -155,7 +188,7 @@ void DeviceAuth::save()
             {QStringLiteral("token_sha256"), QString::fromLatin1(device.tokenHash.toHex())},
             {QStringLiteral("created_at"), device.createdAt.toUTC().toString(Qt::ISODateWithMs)}});
     }
-    QSaveFile out(QDir(m_directory).filePath(QStringLiteral("devices.json")));
+    QSaveFile out(devicesPath());
     if (!out.open(QIODevice::WriteOnly)) {
         m_storageError = out.errorString();
         return;
@@ -168,6 +201,20 @@ void DeviceAuth::save()
         return;
     }
     m_storageError.clear();
+    m_stamp = stamp();
+}
+
+std::unique_ptr<QLockFile> DeviceAuth::lockForChange()
+{
+    // Pairing here and unpairing from the command line read, change and
+    // write the same file; the lock keeps one from writing over the other.
+    auto lock = std::make_unique<QLockFile>(devicesPath() + QStringLiteral(".lock"));
+    lock->setStaleLockTime(30'000);
+    if (!lock->tryLock(5'000)) {
+        qCWarning(logServer) << "server: devices.json is locked by another process; changing it anyway";
+    }
+    refresh();
+    return lock;
 }
 
 std::optional<Device> DeviceAuth::authenticate(const QByteArray &authorizationHeader) const
@@ -177,6 +224,7 @@ std::optional<Device> DeviceAuth::authenticate(const QByteArray &authorizationHe
         return std::nullopt;
     }
     const QByteArray presented = hashToken(header.mid(7).trimmed());
+    refresh();
     std::optional<Device> found;
     // Every stored hash is compared, match or not.
     for (const Device &device : m_devices) {
@@ -189,6 +237,7 @@ std::optional<Device> DeviceAuth::authenticate(const QByteArray &authorizationHe
 
 std::optional<Device> DeviceAuth::device(const QString &deviceId) const
 {
+    refresh();
     for (const Device &device : m_devices) {
         if (device.id == deviceId) {
             return device;
@@ -199,11 +248,13 @@ std::optional<Device> DeviceAuth::device(const QString &deviceId) const
 
 QVector<Device> DeviceAuth::devices() const
 {
+    refresh();
     return m_devices;
 }
 
 bool DeviceAuth::revoke(const QString &deviceId)
 {
+    const auto lock = lockForChange();
     const auto removed = m_devices.removeIf([&](const Device &device) { return device.id == deviceId; });
     if (removed > 0) {
         save();
@@ -328,6 +379,7 @@ DeviceAuth::ClaimResult DeviceAuth::claim(const QString &code, const QString &pa
     device.scope = pending.scope;
     device.tokenHash = hashToken(token);
     device.createdAt = now;
+    const auto lock = lockForChange();
     m_devices.push_back(device);
     save();
     result.status = ClaimStatus::Paired;

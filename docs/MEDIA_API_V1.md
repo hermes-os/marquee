@@ -29,11 +29,11 @@ marquee-server --library /home/alex/Videos/Movies --tv-library /home/alex/Videos
 | `--port <n>` | `8420` | Port. |
 | `--name <text>` | the host's name | Name shown to clients. |
 | `--data-root <path>` | the app's data folder | Where the catalog, profiles, paired devices and HLS cache live. |
-| `--ffmpeg`, `--ffprobe <path>` | found on `PATH` | `none` turns HLS (or probing) off. |
+| `--ffmpeg`, `--ffprobe <path>` | found on `PATH` | `none` turns converted streams (or probing) off. |
 | `--rescan-minutes <n>` | `15` | Rescan the library this often; `0` never. |
 | `--hls-idle-seconds <n>` | `45` | Stop an HLS encoder this long after its last request. |
 | `--web-root <path>` | the built-in copy | Serve the web app from a folder (for development). |
-| `--list-devices`, `--revoke <id>` | | Manage paired devices and exit. |
+| `--list-devices`, `--revoke <id>` | | List or unpair devices and exit. Safe beside a running server on the same data root: it reads the change at the device's next request and ends that device's streams within seconds, and the device stays unpaired through later pairings and restarts. |
 
 The server shares the desktop app's catalog, profiles and watch progress when
 it uses the same data root, so progress made on a phone shows on the TV.
@@ -86,8 +86,8 @@ failures from one address or overall lock pairing for a while
 
 ### `DELETE /api/v1/devices/{deviceId}`
 
-Unpairs a device. `self` unpairs the caller. Only a full device may remove
-another device.
+Unpairs a device and ends its streams. `self` unpairs the caller. Only a full
+device may remove another device.
 
 ### Stream tickets
 
@@ -98,8 +98,9 @@ another device.
 {"ticket": "…", "expires_in": 21600, "stream_url": "/api/v1/stream/{id}?ticket=…"}
 ```
 
-Pass it as `?ticket=…`. A ticket opens only its own title's stream, HLS,
-subtitles and artwork, and carries the scope of the device that asked for it.
+Pass it as `?ticket=…`. A ticket opens only its own title's stream, its
+converted streams, subtitles and artwork, and carries the scope of the device
+that asked for it. Unpairing the device ends its tickets.
 
 ## Profiles
 
@@ -127,7 +128,7 @@ only Kids profiles.
 
 ```json
 {"server": "marquee-server", "kind": "marquee-server", "name": "Living Room", "api": 1, "version": "3.x",
- "hls": true, "direct_play": true, "subtitles": ["srt", "vtt"], "story": true, "watch_state": true,
+ "hls": true, "fmp4": true, "direct_play": true, "subtitles": ["srt", "vtt"], "story": true, "watch_state": true,
  "cloud_library": false, "scope": "full", "library_ready": true, "device_id": "…", "device_name": "…"}
 ```
 
@@ -187,23 +188,50 @@ when `direct_play` is true (MP4, M4V, MOV, WebM) and the client can decode it.
 ### `GET /api/v1/stream/{id}/info`
 
 What ffprobe found: duration, video codec, and the audio and embedded subtitle
-tracks (`index`, `language`, `codec`, `channels`, `title`), plus `hls`.
+tracks (`index`, `language`, `codec`, `channels`, `title`), plus `hls` and
+`fmp4` (whether the server can convert).
+
+### Converted streams
+
+A file the client cannot play as it is (an MKV, AC-3 or DTS audio, HEVC) is
+converted on demand by ffmpeg: H.264 video (copied when it already is H.264,
+otherwise encoded with a keyframe every 2 s) and stereo AAC from audio track
+`audio`, beginning at `start` seconds. There are two forms of the same thing.
+
+### `GET /api/v1/stream/{id}/fmp4[?audio=<n>&start=<seconds>]`
+
+A fragmented MP4 (`video/mp4`, chunked), made while it is sent; for players
+with Media Source Extensions, which is how the web app plays a converted
+file. Its timestamps are the file's own: a stream begun at `start` holds the
+film from the keyframe before `start`, at that time on the timeline, so a
+player needs no offset and a seek to an unbuffered place is a new request
+with a new `start`. The encoder runs only as fast as the client reads: a
+client that stops reading (a paused player) holds it with nothing buffered on
+the server beyond a few megabytes, and hanging up ends it. A body cut off by
+the server (the device was unpaired, the server stopped) ends without the
+last chunk, so the client can tell it from the end of the film.
 
 ### `GET /api/v1/stream/{id}/hls/master.m3u8[?audio=<n>&start=<seconds>]`
 
-Starts an on-demand ffmpeg encoder and returns an HLS master playlist: H.264
-video (copied when it already is H.264, otherwise transcoded) and stereo AAC
-from audio track `audio`, beginning at `start`. The response waits until the
-first few segments exist, so a player can start at once. The segment playlist
-grows as the encoder works (`#EXT-X-PLAYLIST-TYPE:EVENT`).
+The same conversion as HLS, for players without MSE (Safari on an iPhone
+before iOS 17.1, TV players). It returns a master playlist once the first few
+segments exist, so a player can start at once. The segment playlist grows as
+the encoder works (`#EXT-X-PLAYLIST-TYPE:EVENT`, with
+`#EXT-X-START:TIME-OFFSET=0` so a player starts at the beginning rather than
+at the newest segment). Chromium's own HLS treats a playlist without an end as
+live and jumps to its newest segment, so a Chromium-based client should use
+`fmp4`.
 
 Playlists and segments live under
 `/api/v1/stream/{id}/hls/{session}/…` and carry the ticket in their URLs.
 `DELETE /api/v1/stream/{id}/hls/{session}` stops the encoder. The server also
-stops it when no request has come for `--hls-idle-seconds`, when the same
-device starts another stream, and when the server stops. No ffmpeg outlives
-the server. At most four encoders run at once: a fifth stream stops the one
-asked for least recently.
+stops it when no request has come for `--hls-idle-seconds` (a paused player
+keeps it by reading its playlist now and then), when the same device starts
+another stream, and when the server stops.
+
+No ffmpeg outlives the server. A device has one converted stream at a time; at
+most four encoders of either form run at once, and a fifth stops the one used
+least recently.
 
 ### Subtitles
 

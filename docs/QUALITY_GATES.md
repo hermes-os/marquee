@@ -62,7 +62,7 @@ Run one target with `ctest --test-dir build/v3-debug -R '<regex>'
 | Branching films (map, story rules, session, choice overlay, story places) | `^tst_story_engine$`, `^tst_story_playback$`, `^tst_playback$` |
 | Profiles and Kids content filtering | `^tst_profile_store$`, `^tst_profile_picker$`, `^tst_kids_content$` |
 | Search | `^tst_search_session$`, `^tst_search_screen$` |
-| Media server (`/api/v1`: pairing, catalog, Range, HLS, subtitles, story, watch state, Kids scope) | `^tst_media_server$` |
+| Media server (`/api/v1`: pairing and unpairing beside a running server, catalog, Range, fragmented MP4 and HLS encoders, subtitles, story, watch state, Kids scope) | `^tst_media_server$` |
 | Web app (pure modules, then the whole app in headless Chromium against `marquee-server`; screenshots in `.local/shots/`) | `^web_unit$`, `^web_browser$` |
 
 Change-specific additions:

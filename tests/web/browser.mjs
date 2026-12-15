@@ -2,7 +2,10 @@
 // marquee-server (the binary's built-in copy of web/) and a stand-in Tape
 // Machine: pairing, profiles, every route at phone and tablet sizes (no
 // sideways scroll, 44 px touch targets, safe areas), direct and HLS playback
-// with subtitles and an audio switch, Next Episode and Still Watching, the
+// with subtitles, converted playback (fragmented MP4 through MSE: half a
+// minute unbroken, a pause past the server's idle limit, seeks, an audio
+// switch) and a paused HLS player keeping its session, Next Episode and
+// Still Watching, the
 // branching film, the Kids gate, the Cloud tab, offline reload, offline
 // progress, and recovery from damaged local storage. Screenshots go to
 // --shots.
@@ -12,7 +15,7 @@
 //                         [--web-root <web/>, to try edits without a rebuild]
 
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchChromium } from './cdp.mjs';
@@ -112,9 +115,11 @@ class Server {
   }
 
   encoders() {
-    // Every encoder writes under the data root's HLS cache.
+    // Every encoder (HLS or fragmented MP4) starts with these arguments and
+    // reads a file of the synthetic library.
+    const library = path.dirname(this.library.movies).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     try {
-      return execFileSync('pgrep', ['-f', `${dataRoot}/cache/hls`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
+      return execFileSync('pgrep', ['-f', `ffmpeg -nostdin -hide_banner .*file:${library}/`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean);
     } catch {
       return [];
     }
@@ -177,6 +182,18 @@ async function showHud(page) {
   const { width, height } = await page.eval(`({ width: innerWidth, height: innerHeight })`);
   await page.tapAt(width / 2, height * 0.3);
   await page.waitFor(`document.querySelector('.player').classList.contains('hud-visible')`);
+}
+
+// One sample of the player: position, state, error and the status line.
+async function playerSample(page) {
+  return page.eval(`(() => {
+    const p = window.marquee.state.player;
+    if (!p) return null;
+    const d = p.debug();
+    return { position: d.position, paused: p.video.paused, error: p.video.error ? p.video.error.message : null,
+      mode: d.mode, opens: d.stream ? d.stream.opens : 0, session: d.hlsSession, recoveries: d.recoveries,
+      status: document.querySelector('.player-status').textContent };
+  })()`);
 }
 
 // ------------------------------------------------------------ the run
@@ -374,22 +391,89 @@ async function run(page, server, tape, library) {
   check(synced, 'the resume point reached the server');
   await page.waitFor(`document.querySelector('.details-actions a.btn-primary').textContent.startsWith('Resume')`, { message: 'Resume offered' });
 
-  // ---------------------------------------------------------- HLS
-  step = 'HLS playback and an audio switch';
+  // ---------------------------------------------------------- converted
+  step = 'converted playback';
   await route(page, `#/title/${ids.mkv}`);
   await page.tap('.details-actions a.btn-primary');
-  await page.waitFor(player(`window.marquee.state.player.debug().mode === 'hls' && window.marquee.state.player.video.currentTime > 1`), { timeout: 45000, message: 'HLS playing' });
+  await page.waitFor(player(`window.marquee.state.player.debug().mode === 'fmp4' && window.marquee.state.player.video.currentTime > 1`), { timeout: 45000, message: 'the MKV playing as a fragmented MP4' });
+  // Unbroken for more than half a minute: every second further on, no error.
+  let last = await playerSample(page);
+  const firstPosition = last.position;
+  for (let second = 0; second < 35; second += 1) {
+    await sleep(1000);
+    const now = await playerSample(page);
+    check(!now.error, `no media error at ${now.position.toFixed(1)} s (${now.error})`);
+    check(now.position > last.position + 0.5 && now.position < last.position + 2, `playback advanced steadily (${last.position.toFixed(2)} -> ${now.position.toFixed(2)})`);
+    last = now;
+  }
+  check(last.position - firstPosition > 30, `more than 30 s played (${firstPosition.toFixed(1)} -> ${last.position.toFixed(1)})`);
+  // A pause longer than the server's idle limit (20 s here), then on from
+  // the same place.
+  await page.eval(`window.marquee.state.player.video.pause()`);
+  const pausedAt = (await playerSample(page)).position;
+  await sleep(25000);
+  const afterPause = await playerSample(page);
+  check(Math.abs(afterPause.position - pausedAt) < 0.05 && !afterPause.error, `the pause held its place (${pausedAt} -> ${afterPause.position}, ${afterPause.error})`);
+  await page.eval(`window.marquee.state.player.video.play()`);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${pausedAt + 2}`), { message: 'playback carried on after the pause' });
+  const resumed = await playerSample(page);
+  check(resumed.position < pausedAt + 5 && !resumed.error, `resumed where it paused (${pausedAt.toFixed(1)} -> ${resumed.position.toFixed(1)})`);
+  // A seek past what is buffered starts a new stream there, and lands there.
+  const opensBefore = resumed.opens;
+  await page.eval(`window.marquee.state.player.video.currentTime = 300`);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > 300.5`), { timeout: 20000, message: 'playing after the seek to 300 s' });
+  const landed = await playerSample(page);
+  check(landed.opens > opensBefore, 'the seek opened a new stream');
+  check(landed.position < 303 && !landed.error, `the seek landed at 300 s (${landed.position.toFixed(2)})`);
   await showHud(page);
-  await page.screenshot(path.join(shots, 'playback-hls.png'));
+  await page.tap('button[aria-label="Back 10 seconds"]');
+  await page.waitFor(player(`window.marquee.state.player.debug().position < 295`), { message: '-10 s' });
+  await page.waitFor(player(`!window.marquee.state.player.video.paused && window.marquee.state.player.debug().position > 291.5`), { timeout: 20000, message: 'playing after -10 s' });
+  const back = await playerSample(page);
+  check(back.position > 290 && back.position < 296 && !back.error, `-10 s landed near 291 s (${back.position.toFixed(2)})`);
+  await showHud(page);
+  await page.screenshot(path.join(shots, 'playback-converted.png'));
+  // The other audio track: the server's stream carries it from here on.
   await page.tap('button[aria-label="Subtitles and audio"]');
   await page.waitFor(`document.querySelectorAll('.track-menu .menu-item').length === 3`, { message: 'Off, plus two audio tracks' });
+  const beforeSwitch = (await playerSample(page)).position;
   await page.eval(`[...document.querySelectorAll('.track-menu .menu-item')].find((b) => b.textContent.startsWith('spa')).click()`);
-  await page.waitFor(player(`window.marquee.state.player.debug().audioIndex === 1 && window.marquee.state.player.video.currentTime > 0.5`), { timeout: 45000, message: 'the second audio track playing' });
+  await page.waitFor(player(`window.marquee.state.player.debug().audioIndex === 1 && !window.marquee.state.player.video.paused && window.marquee.state.player.debug().position > ${beforeSwitch + 0.5}`), { timeout: 45000, message: 'the second audio track playing' });
+  check((await playerSample(page)).position < beforeSwitch + 5, 'the audio switch kept the place');
   await showHud(page);
   await page.tap('button[aria-label="Back"]');
   await page.waitFor(`!window.marquee.state.player`);
   for (let attempt = 0; attempt < 50 && server.encoders().length > 0; attempt += 1) await sleep(200);
   check(server.encoders().length === 0, `no encoder left after leaving the player (${server.encoders().join(',')})`);
+
+  // ---------------------------------------------------------- HLS
+  // Where the browser has no MSE (older iPhones) the player uses HLS. A
+  // paused HLS player keeps its session alive past the idle limit, and a
+  // session the server dropped is started again where it stood. Chromium's
+  // own HLS treats a growing playlist as live, so only this is checked here.
+  step = 'a paused HLS player keeps its stream';
+  await page.eval(`localStorage.setItem('marquee.debug.stream', 'hls')`);
+  await route(page, `#/title/${ids.mkv}`);
+  await page.tap('.details-actions a.btn-primary');
+  await page.waitFor(player(`window.marquee.state.player.debug().mode === 'hls' && window.marquee.state.player.video.currentTime > 0.3`), { timeout: 45000, message: 'HLS playing' });
+  await page.eval(`window.marquee.state.player.video.pause()`);
+  const hls = await playerSample(page);
+  await sleep(28000);
+  check(existsSync(path.join(dataRoot, 'cache', 'hls', hls.session)), 'the paused player\'s HLS session outlived the idle limit');
+  const stillPaused = await playerSample(page);
+  check(stillPaused.session === hls.session && !stillPaused.error, `the paused HLS player is intact (${stillPaused.error})`);
+  // The server drops the session; playing again starts a new one.
+  const dropped = await fetch(`${server.url}/api/v1/stream/${ids.mkv}/hls/${hls.session}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+  check(dropped.status === 200, `the session was dropped (${dropped.status})`);
+  await page.eval(`window.marquee.state.player.video.play().catch(() => {})`);
+  await page.waitFor(player(`window.marquee.state.player.debug().hlsSession !== '' && window.marquee.state.player.debug().hlsSession !== ${JSON.stringify(hls.session)}`), { timeout: 20000, message: 'a new HLS session after the old one was dropped' });
+  check((await playerSample(page)).recoveries >= 1, 'the player recovered the stream');
+  await page.eval(`localStorage.removeItem('marquee.debug.stream')`);
+  await showHud(page);
+  await page.tap('button[aria-label="Back"]');
+  await page.waitFor(`!window.marquee.state.player`);
+  for (let attempt = 0; attempt < 50 && server.encoders().length > 0; attempt += 1) await sleep(200);
+  check(server.encoders().length === 0, `no encoder left after leaving the HLS player (${server.encoders().join(',')})`);
 
   // ---------------------------------------------------------- next episode
   step = 'Next Episode and Still Watching';
@@ -530,6 +614,11 @@ async function run(page, server, tape, library) {
   await page.waitFor(`window.marquee.state.progress[${JSON.stringify(ids.another)}] && window.marquee.state.progress[${JSON.stringify(ids.another)}].dirty === true`, { message: 'kept locally while offline' });
   await page.reload();
   await page.waitFor(`window.marquee.state.progress[${JSON.stringify(ids.another)}] && window.marquee.state.progress[${JSON.stringify(ids.another)}].watched === true`, { timeout: 20000, message: 'offline progress survives a reload' });
+  // The unreachable notice moves the page when it appears; tap once the
+  // page has settled under it.
+  await page.waitFor(`[...document.querySelectorAll('.notice')].some((n) => n.textContent.includes("Can't reach")) && document.querySelector('a[href="#/play/${ids.another}"]')`, { timeout: 20000, message: 'the details page under the unreachable notice' });
+  await settle(page);
+  await sleep(500);
   await page.tap(`a[href="#/play/${ids.another}"]`);
   await page.waitFor(`document.querySelector('.player-status') && /can’t be reached/.test(document.querySelector('.player-status').textContent)`, { message: 'playing offline explains itself' });
   await page.key('Escape');

@@ -63,6 +63,9 @@ public:
     [[nodiscard]] QString errorString() const { return m_error; }
 
     [[nodiscard]] DeviceAuth &auth() { return *m_auth; }
+    /// Where paired devices are kept under the data root, for the device
+    /// commands that run beside a live server.
+    [[nodiscard]] static QString devicesDirectory();
     [[nodiscard]] const MediaLibrary &library() const { return m_library; }
     [[nodiscard]] MediaTools &tools() { return *m_tools; }
     /// Scans every root again now.
@@ -106,6 +109,8 @@ private:
                       const LibraryTitle &title, const QString &file);
     HttpResponse story(const LibraryTitle &title) const;
     HttpResponse ticket(const Caller &caller, const LibraryTitle &title) const;
+    void fmp4Stream(const HttpRequest &request, const std::shared_ptr<HttpExchange> &exchange,
+                    const Caller &caller, const LibraryTitle &title);
     void hlsMaster(const HttpRequest &request, const std::shared_ptr<HttpExchange> &exchange,
                    const Caller &caller, const LibraryTitle &title);
     HttpResponse hlsFile(const HttpRequest &request, const LibraryTitle &title,
@@ -137,6 +142,7 @@ private:
     QDateTime m_profilesModified;
     QStringList m_unavailableRootIds;
     QTimer m_rescan;
+    QTimer m_revocations;
     QByteArray m_storyMap;
 };
 

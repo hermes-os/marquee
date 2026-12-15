@@ -96,6 +96,24 @@ int main(int argc, char *argv[])
         AppPaths::setRuntimeRoot(QDir(parser.value(dataOption)).absolutePath());
     }
 
+    // Device management works on the record alone and touches nothing a
+    // running server owns (its stream cache, its catalog); a running
+    // server reads the change at its next request.
+    if (parser.isSet(listOption) || parser.isSet(revokeOption)) {
+        server::DeviceAuth auth(server::MediaServer::devicesDirectory());
+        if (parser.isSet(revokeOption)) {
+            const bool revoked = auth.revoke(parser.value(revokeOption));
+            printLine(revoked ? QStringLiteral("Unpaired.") : QStringLiteral("No such device."));
+            return revoked ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
+        for (const server::Device &device : auth.devices()) {
+            printLine(QStringLiteral("%1  %2  %3  paired %4")
+                          .arg(device.id, server::scopeName(device.scope), device.name,
+                               device.createdAt.toString(Qt::ISODate)));
+        }
+        return EXIT_SUCCESS;
+    }
+
     server::ServerOptions options;
     options.name = parser.value(nameOption);
     options.webRoot = parser.value(webOption);
@@ -121,20 +139,6 @@ int main(int argc, char *argv[])
     }
 
     server::MediaServer mediaServer(options);
-    if (parser.isSet(listOption)) {
-        for (const server::Device &device : mediaServer.auth().devices()) {
-            printLine(QStringLiteral("%1  %2  %3  paired %4")
-                          .arg(device.id, server::scopeName(device.scope), device.name,
-                               device.createdAt.toString(Qt::ISODate)));
-        }
-        return EXIT_SUCCESS;
-    }
-    if (parser.isSet(revokeOption)) {
-        const bool revoked = mediaServer.auth().revoke(parser.value(revokeOption));
-        printLine(revoked ? QStringLiteral("Unpaired.") : QStringLiteral("No such device."));
-        return revoked ? EXIT_SUCCESS : EXIT_FAILURE;
-    }
-
     QObject::connect(&mediaServer, &server::MediaServer::pairingCodeIssued,
                      [](const QString &code, const QString &device, const QString &scope) {
                          printLine(QStringLiteral("Pairing code for \"%1\" (%2 access): %3  (valid 5 minutes)")

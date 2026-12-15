@@ -1,10 +1,12 @@
 // The touch-first player: −10 s / +30 s, a scrub bar, subtitle and audio
 // track pickers, Next Episode and Still Watching, lock-screen controls
 // through the Media Session API, and the interactive overlay for branching
-// films. Direct play of the file when the browser can, the server's HLS/AAC
-// stream when it cannot.
+// films. Direct play of the file when the browser can; when it cannot, the
+// server's converted stream: a fragmented MP4 through Media Source
+// Extensions (fmp4.js) where the browser has them, HLS where it does not.
 
 import { ApiError } from './api.js';
+import { Fmp4Stream, fmp4Supported } from './fmp4.js';
 import { formatClock, nextEpisode, parseCues, progressEntry } from './library.js';
 import { BranchingFilm, StoryEngine } from './story.js';
 import { append, clear, h, icon } from './ui.js';
@@ -16,9 +18,25 @@ const NEXT_CARD_LEAD_S = 30;
 const AUTOPLAY_COUNTDOWN_S = 10;
 const STILL_WATCHING_AFTER = 3;
 const STORY_CEILING = 0.85;
+// An open HLS player that is paused tells the server it is still there, so
+// its session outlives the server's idle limit.
+const HLS_KEEPALIVE_MS = 10 * 1000;
+// A converted stream that breaks is started again where it stood, this
+// often a minute at most.
+const RECOVERIES_PER_MINUTE = 3;
 // Advances (next episodes) started without the viewer touching anything,
 // across player sessions; any input resets it.
 let unattendedAdvances = 0;
+
+// A stream kind kept in localStorage (`marquee.debug.stream`) overrides the
+// choice, for tests and for trying one by hand.
+function forcedStreamMode() {
+  try {
+    return localStorage.getItem('marquee.debug.stream') || '';
+  } catch {
+    return '';
+  }
+}
 
 function mimeFor(container) {
   return {
@@ -67,12 +85,15 @@ export function openPlayer(ctx) {
 
   // ------------------------------------------------------------ session
 
-  let mode = 'direct';
+  let mode = 'direct'; // 'direct', 'fmp4' or 'hls'
   let ticket = null;
   let info = {};
   let offset = 0; // seconds into the file where the current HLS stream starts
   let audioIndex = 0;
   let hlsSession = '';
+  let fmp4 = null;
+  let keepalive = 0;
+  let recoveries = [];
   let cues = [];
   let subtitleChoice = -1;
   let subtitleList = [];
@@ -88,7 +109,7 @@ export function openPlayer(ctx) {
 
   const duration = () => {
     const known = Number(info.duration_ms) > 0 ? info.duration_ms / 1000
-      : title.duration_ms > 0 && mode === 'hls' ? title.duration_ms / 1000 : 0;
+      : title.duration_ms > 0 && mode !== 'direct' ? title.duration_ms / 1000 : 0;
     if (known > 0) return known;
     return Number.isFinite(video.duration) ? offset + video.duration : 0;
   };
@@ -103,10 +124,19 @@ export function openPlayer(ctx) {
     return ctx.client.absolute(path);
   }
 
-  function hlsUrl(start) {
+  function convertedUrl(kind, start) {
     const query = new URLSearchParams({ ticket: ticket.ticket, audio: String(audioIndex) });
     if (start > 0.5) query.set('start', start.toFixed(3));
-    return streamUrl(`/api/v1/stream/${encodeURIComponent(title.id)}/hls/master.m3u8?${query}`);
+    const path = kind === 'fmp4' ? 'fmp4' : 'hls/master.m3u8';
+    return streamUrl(`/api/v1/stream/${encodeURIComponent(title.id)}/${path}?${query}`);
+  }
+
+  // How a file the browser cannot play reaches it, or '' when it cannot.
+  function convertedMode() {
+    const forced = forcedStreamMode();
+    if (info.fmp4 && fmp4Supported() && forced !== 'hls') return 'fmp4';
+    if (info.hls) return 'hls';
+    return '';
   }
 
   async function prepare(startAt) {
@@ -135,7 +165,7 @@ export function openPlayer(ctx) {
     if (token !== loadToken || closed) return;
     const mime = mimeFor(title.container);
     const direct = (info.direct_play !== undefined ? info.direct_play : title.direct_play) && (!mime || video.canPlayType(mime) !== '');
-    mode = direct || !info.hls ? 'direct' : 'hls';
+    mode = (!direct && convertedMode()) || 'direct';
     let start = startAt;
     if (story) start = story.engine.current.startMs / 1000;
     load(start);
@@ -145,8 +175,8 @@ export function openPlayer(ctx) {
 
   function load(start) {
     cancelCountdown();
+    stopStream();
     if (mode === 'direct') {
-      stopHls();
       offset = 0;
       video.src = streamUrl(ticket.stream_url);
       const seekOnce = () => {
@@ -157,8 +187,25 @@ export function openPlayer(ctx) {
       video.play().catch(() => showHud());
       return;
     }
+    if (mode === 'fmp4') {
+      offset = 0;
+      const stream = new Fmp4Stream(video, {
+        urlFor: (at) => convertedUrl('fmp4', at),
+        durationS: duration(),
+        onFatal: (message) => {
+          if (fmp4 !== stream || closed) return;
+          setStatus(message);
+          showHud();
+        },
+      });
+      fmp4 = stream;
+      setStatus('Preparing stream…');
+      stream.attach(Math.max(0, start));
+      video.play().catch(() => showHud());
+      return;
+    }
     offset = Math.max(0, start);
-    const url = hlsUrl(offset);
+    const url = convertedUrl('hls', offset);
     const token = ++loadToken;
     setStatus('Preparing stream…');
     // The playlist is read here first: it waits for the server's encoder,
@@ -176,6 +223,12 @@ export function openPlayer(ctx) {
       }
       const match = /^([0-9a-f]+)\/index\.m3u8/m.exec(text);
       hlsSession = match ? match[1] : '';
+      const session = hlsSession;
+      keepalive = setInterval(() => {
+        if (closed || session !== hlsSession || !video.paused) return;
+        fetch(streamUrl(`/api/v1/stream/${encodeURIComponent(title.id)}/hls/${session}/index.m3u8?ticket=${encodeURIComponent(ticket.ticket)}`),
+          { cache: 'no-store', credentials: 'omit' }).catch(() => {});
+      }, HLS_KEEPALIVE_MS);
       video.src = url;
       video.play().catch(() => showHud());
     }).catch(() => {
@@ -185,19 +238,22 @@ export function openPlayer(ctx) {
     });
   }
 
-  function switchToHls(start) {
-    if (!info.hls) {
+  function switchToConverted(start) {
+    const converted = convertedMode();
+    if (!converted) {
       setStatus('This file can’t play in this browser, and the server can’t convert it (no ffmpeg).');
       return;
     }
-    mode = 'hls';
+    mode = converted;
     load(start);
   }
 
   function seekTo(target) {
     const end = duration();
     const clamped = Math.max(0, end > 0 ? Math.min(target, end - 0.5) : target);
-    if (mode === 'direct') {
+    if (mode !== 'hls') {
+      // The file and the fragmented MP4 share the film's own timeline; the
+      // latter starts a new stream by itself when a seek leaves its buffer.
       video.currentTime = clamped;
       return;
     }
@@ -364,12 +420,12 @@ export function openPlayer(ctx) {
   }
 
   function chooseAudio(index) {
-    if (index === audioIndex && mode === 'hls') return;
+    if (index === audioIndex && mode !== 'direct') return;
     audioIndex = index;
     const at = position();
     // Browsers cannot switch the audio track of a file; the server's stream
     // carries the chosen one.
-    switchToHls(at);
+    switchToConverted(at);
   }
 
   function renderCues() {
@@ -461,7 +517,7 @@ export function openPlayer(ctx) {
   function playNext(next, unattended) {
     if (!unattended) unattendedAdvances = 0;
     record(true);
-    stopHls();
+    stopStream();
     card.hidden = true;
     title = next;
     fromStart = false;
@@ -756,10 +812,20 @@ export function openPlayer(ctx) {
     else close();
   });
   video.addEventListener('error', () => {
-    if (closed || !video.getAttribute('src')) return;
-    if (mode === 'direct' && info.hls) {
+    if (closed || (!video.getAttribute('src') && !video.srcObject)) return;
+    if (mode === 'direct' && convertedMode()) {
       // The browser could not play the file after all: the server converts it.
-      switchToHls(position());
+      switchToConverted(position());
+      return;
+    }
+    const now = Date.now();
+    recoveries = recoveries.filter((at) => now - at < 60 * 1000);
+    if (mode !== 'direct' && recoveries.length < RECOVERIES_PER_MINUTE) {
+      // A converted stream broke (the server dropped an HLS session, or the
+      // connection went): it starts again where it stood.
+      recoveries.push(now);
+      const at = position();
+      load(at);
       return;
     }
     setStatus('This title can’t be played on this device.');
@@ -768,10 +834,17 @@ export function openPlayer(ctx) {
 
   // ------------------------------------------------------------ close
 
-  function stopHls() {
-    // The server stops an encoder on its own once its segments stop being
-    // asked for; this says so at once.
-    if (mode === 'hls' && ticket && hlsSession) ctx.client.stopHls(title.id, hlsSession, ticket.ticket);
+  function stopStream() {
+    clearInterval(keepalive);
+    keepalive = 0;
+    if (fmp4) {
+      // Hanging up ends the server's encoder.
+      fmp4.close();
+      fmp4 = null;
+    }
+    // The server stops an HLS encoder on its own once its segments stop
+    // being asked for; this says so at once.
+    if (ticket && hlsSession) ctx.client.stopHls(title.id, hlsSession, ticket.ticket);
     hlsSession = '';
   }
 
@@ -783,7 +856,7 @@ export function openPlayer(ctx) {
     cancelAnimationFrame(rafId);
     clearTimeout(hudTimer);
     video.pause();
-    stopHls();
+    stopStream();
     video.removeAttribute('src');
     video.load();
     document.removeEventListener('keydown', onKeyDown);
@@ -808,7 +881,10 @@ export function openPlayer(ctx) {
     close,
     element: root,
     video,
-    debug: () => ({ mode, offset, position: position(), duration: duration(), story: story ? story.engine.current.id : null, subtitleChoice, audioIndex }),
+    debug: () => ({
+      mode, offset, position: position(), duration: duration(), story: story ? story.engine.current.id : null,
+      subtitleChoice, audioIndex, hlsSession, recoveries: recoveries.length, stream: fmp4 ? fmp4.debug() : null,
+    }),
     chooseSubtitle: (index) => chooseSubtitle(index),
     chooseAudio: (index) => chooseAudio(index),
     story: () => story,

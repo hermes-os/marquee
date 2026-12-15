@@ -7,7 +7,10 @@
 #include <QString>
 #include <QVector>
 
+#include <memory>
 #include <optional>
+
+class QLockFile;
 
 namespace server
 {
@@ -43,6 +46,11 @@ struct Device
 /// minutes, a pairing dies after five wrong codes, a peer is refused after
 /// five wrong codes in ten minutes, and the whole server after thirty, so the
 /// million codes cannot be walked.
+///
+/// `devices.json` is the record, shared with `marquee-server --revoke` run
+/// beside a live server: it is read again whenever it changes on disk, and
+/// every change is a read, modify and write under a lock file, so a device
+/// unpaired from the command line loses access at once and stays unpaired.
 class DeviceAuth final
 {
 public:
@@ -121,21 +129,36 @@ private:
         int count{0};
     };
 
+    struct FileStamp
+    {
+        bool exists{false};
+        qint64 modifiedMs{0};
+        qint64 size{0};
+        bool operator==(const FileStamp &) const = default;
+    };
+
     void load();
+    void readDevices() const;
+    void refresh() const;
     void save();
+    [[nodiscard]] std::unique_ptr<QLockFile> lockForChange();
+    [[nodiscard]] QString devicesPath() const;
+    [[nodiscard]] FileStamp stamp() const;
     void prune(const QDateTime &now);
     static bool bump(Window &window, const QDateTime &now, qint64 windowSeconds, int limit,
                      qint64 *retryAfter);
     [[nodiscard]] QByteArray sign(const QByteArray &payload) const;
 
     QString m_directory;
-    QVector<Device> m_devices;
+    // The last read of devices.json, refreshed by the const lookups.
+    mutable QVector<Device> m_devices;
+    mutable FileStamp m_stamp;
     QByteArray m_ticketKey;
     QHash<QString, Pending> m_pending;
     QHash<QString, Window> m_startsByPeer;
     QHash<QString, Window> m_failuresByPeer;
     Window m_failuresAll;
-    QString m_storageError;
+    mutable QString m_storageError;
 };
 
 } // namespace server

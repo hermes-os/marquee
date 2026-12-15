@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
@@ -9,6 +10,7 @@
 #include <QProcess>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -39,6 +41,34 @@ struct Reply
 bool processAlive(qint64 pid)
 {
     return pid > 0 && ::kill(static_cast<pid_t>(pid), 0) == 0;
+}
+
+/// The scheduler state of `pid` from /proc ('T' when stopped), or 0.
+char processState(qint64 pid)
+{
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!stat.open(QIODevice::ReadOnly)) {
+        return 0;
+    }
+    const QByteArray text = stat.readAll();
+    const qsizetype close = text.lastIndexOf(')');
+    return close > 0 && close + 2 < text.size() ? text.at(close + 2) : 0;
+}
+
+/// The start time ffprobe reports for each stream of `file`, by codec type.
+QHash<QString, double> streamStarts(const QString &file)
+{
+    QProcess probe;
+    probe.start(QStringLiteral("ffprobe"), {QStringLiteral("-v"), QStringLiteral("error"), QStringLiteral("-print_format"),
+                                            QStringLiteral("json"), QStringLiteral("-show_streams"), file});
+    probe.waitForFinished(30'000);
+    QHash<QString, double> starts;
+    for (const QJsonValue &value : QJsonDocument::fromJson(probe.readAllStandardOutput()).object().value(QLatin1String("streams")).toArray()) {
+        const QJsonObject stream = value.toObject();
+        starts.insert(stream.value(QLatin1String("codec_type")).toString(),
+                      stream.value(QLatin1String("start_time")).toString().toDouble());
+    }
+    return starts;
 }
 } // namespace
 
@@ -75,7 +105,10 @@ private slots:
     void watchStateMergesByUpdatedAt();
     void anUnavailableRootKeepsItsTitlesButServesNothing();
     void hlsEncodersStopWhenTheClientGoesAway();
+    void aFragmentedMp4KeepsTheFilmsTimeline();
+    void aClientThatStopsReadingHoldsItsEncoder();
     void stoppingTheServerStopsItsEncoders();
+    void unpairingFromTheCommandLineEndsAccessOnARunningServer();
     void srtBecomesWebVtt();
 
 private:
@@ -85,6 +118,9 @@ private:
     void startServer();
     void waitForLibrary();
     QString titleId(const QString &title, const QByteArray &token);
+    /// Opens `path` with a raw socket and reads only the response head, so
+    /// the body waits unread on the server.
+    std::unique_ptr<QTcpSocket> openUnread(const QString &path, const QByteArray &token);
     void makeFilm(const QString &path, int seconds, bool mkv = false);
 
     QTemporaryDir m_dir;
@@ -251,6 +287,29 @@ QString TestMediaServer::titleId(const QString &title, const QByteArray &token)
         }
     }
     return {};
+}
+
+std::unique_ptr<QTcpSocket> TestMediaServer::openUnread(const QString &path, const QByteArray &token)
+{
+    auto socket = std::make_unique<QTcpSocket>();
+    socket->setReadBufferSize(64 * 1024);
+    socket->connectToHost(QHostAddress::LocalHost, m_server->port());
+    if (!socket->waitForConnected(5'000)) {
+        return {};
+    }
+    socket->write("GET " + path.toLatin1() + " HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer " + token + "\r\n\r\n");
+    // The server runs on this thread: wait by spinning the event loop.
+    QByteArray head;
+    QElapsedTimer timer;
+    timer.start();
+    while (!head.endsWith("\r\n\r\n") && timer.elapsed() < 30'000) {
+        if (socket->canReadLine()) {
+            head += socket->readLine();
+        } else {
+            QTest::qWait(10);
+        }
+    }
+    return head.startsWith("HTTP/1.1 200") ? std::move(socket) : nullptr;
 }
 
 void TestMediaServer::healthIsOpenAndEverythingElseNeedsAToken()
@@ -792,6 +851,80 @@ void TestMediaServer::hlsEncodersStopWhenTheClientGoesAway()
     }
 }
 
+void TestMediaServer::aFragmentedMp4KeepsTheFilmsTimeline()
+{
+    const QByteArray token = pair(QStringLiteral("full")).toLatin1();
+    const QString plain = titleId(QStringLiteral("Plain Film"), token);
+    const QString odd = titleId(QStringLiteral("Odd Container"), token);
+    QCOMPARE(request("GET", QStringLiteral("/api/v1/stream/%1/info").arg(odd), token).json().value(QLatin1String("fmp4")).toBool(), true);
+
+    // A whole (short) film: H.264 copied, AAC, and the end of the body sent.
+    const Reply whole = request("GET", QStringLiteral("/api/v1/stream/%1/fmp4").arg(plain), token);
+    QCOMPARE(whole.status, 200);
+    QCOMPARE(whole.headers.value("content-type"), QByteArray("video/mp4"));
+    QCOMPARE(whole.headers.value("transfer-encoding"), QByteArray("chunked"));
+    QCOMPARE(whole.body.mid(4, 4), QByteArray("ftyp"));
+    const QString wholeFile = m_dir.filePath(QStringLiteral("whole.mp4"));
+    QFile out(wholeFile);
+    QVERIFY(out.open(QIODevice::WriteOnly));
+    out.write(whole.body);
+    out.close();
+    const QHash<QString, double> wholeStarts = streamStarts(wholeFile);
+    QVERIFY(wholeStarts.contains(QStringLiteral("video")) && wholeStarts.contains(QStringLiteral("audio")));
+    QVERIFY(qAbs(wholeStarts.value(QStringLiteral("video"))) < 0.1);
+
+    // Begun at 10 s, a re-encoded film sits at 10 s on the timeline: the
+    // player needs no offset. Reading a little and hanging up ends the
+    // encoder.
+    QNetworkRequest partial(QUrl(QStringLiteral("http://127.0.0.1:%1/api/v1/stream/%2/fmp4?start=10").arg(m_server->port()).arg(odd)));
+    partial.setRawHeader("Authorization", "Bearer " + token);
+    QNetworkReply *reply = m_network.get(partial);
+    QByteArray head;
+    QTRY_VERIFY_WITH_TIMEOUT((head += reply->readAll(), head.size() > 64 * 1024 || reply->isFinished()), 60'000);
+    QCOMPARE(m_server->tools().streamCount(), 1);
+    const QVector<qint64> pids = m_server->tools().encoderProcessIds();
+    QCOMPARE(pids.size(), 1);
+    reply->abort();
+    reply->deleteLater();
+    QTRY_COMPARE_WITH_TIMEOUT(m_server->tools().streamCount(), 0, 10'000);
+    QTRY_VERIFY_WITH_TIMEOUT(!processAlive(pids.at(0)), 10'000);
+    const QString partFile = m_dir.filePath(QStringLiteral("part.mp4"));
+    QFile part(partFile);
+    QVERIFY(part.open(QIODevice::WriteOnly));
+    part.write(head);
+    part.close();
+    const QHash<QString, double> starts = streamStarts(partFile);
+    QVERIFY2(qAbs(starts.value(QStringLiteral("video")) - 10.0) < 0.2,
+             qPrintable(QStringLiteral("video starts at %1").arg(starts.value(QStringLiteral("video")))));
+
+    // A ticket opens it too, and the Kids gate holds.
+    const QString kidsToken = pair(QStringLiteral("kids"));
+    QCOMPARE(request("GET", QStringLiteral("/api/v1/stream/%1/fmp4").arg(odd), kidsToken.toLatin1()).status, 404);
+}
+
+void TestMediaServer::aClientThatStopsReadingHoldsItsEncoder()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("reads process states from /proc");
+#endif
+    const QByteArray token = pair(QStringLiteral("full")).toLatin1();
+    const QString odd = titleId(QStringLiteral("Odd Container"), token);
+    // A paused player stops reading: the server stops reading the encoder,
+    // and once a few megabytes wait, holds it instead of buffering the film.
+    auto socket = openUnread(QStringLiteral("/api/v1/stream/%1/fmp4").arg(odd), token);
+    QVERIFY(socket);
+    QTRY_COMPARE_WITH_TIMEOUT(m_server->tools().encoderProcessIds().size(), 1, 10'000);
+    const qint64 pid = m_server->tools().encoderProcessIds().at(0);
+    QTRY_COMPARE_WITH_TIMEOUT(processState(pid), 'T', 120'000);
+    // Reading again lets it go on.
+    QByteArray drained;
+    QTRY_VERIFY_WITH_TIMEOUT((drained += socket->readAll(), processState(pid) != 'T'), 60'000);
+    // Hanging up ends it, held or not.
+    socket->abort();
+    QTRY_COMPARE_WITH_TIMEOUT(m_server->tools().streamCount(), 0, 10'000);
+    QTRY_VERIFY_WITH_TIMEOUT(!processAlive(pid), 10'000);
+}
+
 void TestMediaServer::stoppingTheServerStopsItsEncoders()
 {
     const QByteArray token = pair(QStringLiteral("full")).toLatin1();
@@ -805,6 +938,61 @@ void TestMediaServer::stoppingTheServerStopsItsEncoders()
         QVERIFY2(!processAlive(pid), "an encoder outlived the server");
     }
     startServer();
+}
+
+void TestMediaServer::unpairingFromTheCommandLineEndsAccessOnARunningServer()
+{
+    // HLS sessions stay up unasked for the length of this test.
+    m_server->tools().setIdleTimeoutMs(120'000);
+    const QByteArray lost = pair(QStringLiteral("full")).toLatin1();
+    const QByteArray kept = pair(QStringLiteral("full")).toLatin1();
+    const QString lostId = request("GET", QStringLiteral("/api/v1/capabilities"), lost).json().value(QLatin1String("device_id")).toString();
+    QVERIFY(!lostId.isEmpty());
+    const QString odd = titleId(QStringLiteral("Odd Container"), kept);
+    // The lost phone is streaming; the kept one has an HLS session.
+    auto lostStream = openUnread(QStringLiteral("/api/v1/stream/%1/fmp4").arg(odd), lost);
+    QVERIFY(lostStream);
+    const Reply master = request("GET", QStringLiteral("/api/v1/stream/%1/hls/master.m3u8").arg(odd), kept);
+    QCOMPARE(master.status, 200);
+    const QString hlsDirectory = QDir(AppPaths::cacheDirectory()).filePath(
+        QStringLiteral("hls/") + QString::fromLatin1(master.headers.value("x-marquee-hls-session")));
+    QVERIFY(QFileInfo::exists(hlsDirectory));
+
+    const QString runtime = m_dir.filePath(QStringLiteral("runtime-%1").arg(QTest::currentTestFunction()));
+    const auto command = [runtime](const QStringList &arguments) {
+        QProcess process;
+        process.start(QStringLiteral(MARQUEE_SERVER_BINARY),
+                      QStringList{QStringLiteral("--data-root"), runtime} + arguments);
+        process.waitForFinished(30'000);
+        return std::pair{process.exitCode(), QString::fromUtf8(process.readAllStandardOutput())};
+    };
+    const auto listed = command({QStringLiteral("--list-devices")});
+    QCOMPARE(listed.first, 0);
+    QVERIFY(listed.second.contains(lostId));
+    const auto revoked = command({QStringLiteral("--revoke"), lostId});
+    QCOMPARE(revoked.first, 0);
+    QVERIFY(revoked.second.contains(QStringLiteral("Unpaired.")));
+
+    // At once: the token is refused. Within seconds: its stream ends.
+    QCOMPARE(request("GET", QStringLiteral("/api/v1/capabilities"), lost).status, 401);
+    QCOMPARE(request("GET", QStringLiteral("/api/v1/capabilities"), kept).status, 200);
+    QTRY_VERIFY_WITH_TIMEOUT(!m_server->tools().activeDevices().contains(lostId), 15'000);
+    QCOMPARE(m_server->tools().streamCount(), 0);
+    // The device commands left the running server's stream cache alone.
+    QVERIFY(QFileInfo::exists(hlsDirectory));
+    QCOMPARE(m_server->tools().sessionCount(), 1);
+
+    // A later pairing does not write the lost device back.
+    const QByteArray third = pair(QStringLiteral("kids")).toLatin1();
+    QVERIFY(!third.isEmpty());
+    QVERIFY(!command({QStringLiteral("--list-devices")}).second.contains(lostId));
+
+    // Nor does a restart bring it back.
+    m_server.reset();
+    startServer();
+    QCOMPARE(request("GET", QStringLiteral("/api/v1/capabilities"), lost).status, 401);
+    QCOMPARE(request("GET", QStringLiteral("/api/v1/capabilities"), kept).status, 200);
+    QCOMPARE(request("GET", QStringLiteral("/api/v1/capabilities"), third).status, 200);
 }
 
 void TestMediaServer::srtBecomesWebVtt()

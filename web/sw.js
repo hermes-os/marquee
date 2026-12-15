@@ -4,7 +4,7 @@
 // when the app's own offline copy is gone and the server cannot be reached.
 // Streams, progress and everything else go straight to the network.
 
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = `marquee-shell-${VERSION}`;
 const ARTWORK_CACHE = 'marquee-art-v1';
 const CATALOG_CACHE = 'marquee-catalog-v1';
@@ -15,6 +15,7 @@ const SHELL = [
   'css/app.css',
   'js/app.js',
   'js/api.js',
+  'js/fmp4.js',
   'js/library.js',
   'js/player.js',
   'js/store.js',
@@ -91,7 +92,8 @@ async function artwork(request) {
 }
 
 async function catalogSnapshot(request) {
-  const key = `${request.url}#profile=${encodeURIComponent(request.headers.get('X-Marquee-Profile') || '')}`;
+  // Keyed by profile in the query: the Cache API ignores a fragment.
+  const key = `${request.url}?marquee-profile=${encodeURIComponent(request.headers.get('X-Marquee-Profile') || '')}`;
   const cache = await caches.open(CATALOG_CACHE);
   try {
     const response = await fetch(request);

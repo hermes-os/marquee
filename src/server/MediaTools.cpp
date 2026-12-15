@@ -5,11 +5,18 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSet>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/types.h>
+#endif
+
+#include "server/HttpServer.hpp"
 #include "server/ServerLog.hpp"
 
 namespace server
@@ -19,7 +26,8 @@ namespace
 constexpr int kProbeTimeoutMs = 20'000;
 constexpr int kReadyTimeoutMs = 30'000;
 constexpr int kTerminateGraceMs = 3'000;
-constexpr int kMaxSessions = 4;
+// Encoders of either kind at once; a 2-core server has no room for more.
+constexpr int kMaxEncoders = 4;
 constexpr int kReadySegments = 3;
 
 [[nodiscard]] QString randomHex(int bytes)
@@ -129,6 +137,114 @@ QByteArray srtToWebVtt(const QByteArray &srt)
     return "WEBVTT\n\n" + converted.toUtf8();
 }
 
+/// One fragmented-MP4 encoder feeding one HTTP response. The response reads
+/// what the encoder wrote as the socket drains; when the client stops reading
+/// (a paused player) and too much is waiting, the encoder is held (SIGSTOP)
+/// until the client reads again, so a pause costs neither memory nor CPU.
+class EncoderStream final : public BodyStream
+{
+public:
+    EncoderStream(MediaTools *tools, MediaTools::EncodeRequest request, QProcess *process)
+        : m_tools(tools)
+        , m_request(std::move(request))
+        , m_process(process)
+        , m_lastUsed(QDateTime::currentDateTimeUtc())
+    {
+        connect(process, &QProcess::readyReadStandardOutput, this, [this] {
+            if (!m_held && m_process->bytesAvailable() > kHoldBytes) {
+                hold(true);
+            }
+            emit readyRead();
+        });
+        connect(process, &QProcess::finished, this, [this](int exitCode, QProcess::ExitStatus status) {
+            if (status == QProcess::NormalExit && exitCode == 0) {
+                m_finished = true;
+                emit readyRead();
+                return;
+            }
+            qCWarning(logServer) << "stream: encoder for" << m_request.titleId << "ended with" << exitCode;
+            abort();
+        });
+        connect(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) {
+                abort();
+            }
+        });
+    }
+
+    ~EncoderStream() override { end(); }
+
+    QByteArray read(qint64 maximum) override
+    {
+        if (m_process == nullptr) {
+            return {};
+        }
+        QByteArray data = m_process->read(maximum);
+        m_lastUsed = QDateTime::currentDateTimeUtc();
+        if (m_held && m_process->bytesAvailable() < kResumeBytes) {
+            hold(false);
+        }
+        return data;
+    }
+
+    [[nodiscard]] qint64 bytesReady() const override
+    {
+        return m_process != nullptr ? m_process->bytesAvailable() : 0;
+    }
+
+    [[nodiscard]] bool atEnd() const override { return m_finished && bytesReady() == 0; }
+
+    /// Stops the encoder; the response ends cut short.
+    void abort()
+    {
+        if (m_process == nullptr) {
+            return;
+        }
+        end();
+        emit failed();
+    }
+
+    [[nodiscard]] const MediaTools::EncodeRequest &request() const { return m_request; }
+    [[nodiscard]] QDateTime lastUsed() const { return m_lastUsed; }
+    [[nodiscard]] QProcess *process() const { return m_process; }
+
+private:
+    static constexpr qint64 kHoldBytes = 4 * 1024 * 1024;
+    static constexpr qint64 kResumeBytes = 1024 * 1024;
+
+    void hold(bool held)
+    {
+#ifdef Q_OS_UNIX
+        if (m_process->state() == QProcess::Running) {
+            ::kill(static_cast<pid_t>(m_process->processId()), held ? SIGSTOP : SIGCONT);
+        }
+#endif
+        m_held = held;
+    }
+
+    void end()
+    {
+        if (m_tools) {
+            m_tools->m_streams.removeOne(this);
+        }
+        if (QProcess *process = std::exchange(m_process, nullptr)) {
+            process->disconnect(this);
+            if (m_tools) {
+                m_tools->retire(process);
+            }
+            qCInfo(logServer) << "stream: encoder for" << m_request.titleId << "ended";
+        }
+        m_tools = nullptr;
+    }
+
+    QPointer<MediaTools> m_tools;
+    MediaTools::EncodeRequest m_request;
+    QProcess *m_process;
+    QDateTime m_lastUsed;
+    bool m_held{false};
+    bool m_finished{false};
+};
+
 MediaTools::MediaTools(QString ffmpeg, QString ffprobe, QString workDirectory, QObject *parent)
     : QObject(parent)
     , m_ffmpeg(std::move(ffmpeg))
@@ -206,12 +322,94 @@ void MediaTools::probe(const QString &path, std::function<void(QJsonObject)> don
     timeout->start(kProbeTimeoutMs);
 }
 
-QString MediaTools::startHls(const HlsRequest &request)
+QStringList MediaTools::encoderArguments(const EncodeRequest &request, bool keepTimestamps) const
+{
+    QStringList arguments{QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"),
+                          QStringLiteral("-loglevel"), QStringLiteral("error")};
+    if (request.startSeconds > 0.0) {
+        arguments << QStringLiteral("-ss") << QString::number(request.startSeconds, 'f', 3);
+    }
+    if (keepTimestamps) {
+        arguments << QStringLiteral("-copyts");
+    }
+    arguments << QStringLiteral("-i") << QStringLiteral("file:") + request.path << QStringLiteral("-map")
+              << QStringLiteral("0:v:0?") << QStringLiteral("-map")
+              << QStringLiteral("0:a:%1?").arg(request.audioIndex);
+    if (request.copyVideo) {
+        arguments << QStringLiteral("-c:v") << QStringLiteral("copy");
+    } else {
+        // A keyframe every two seconds: short HLS segments and MP4
+        // fragments, so the first one is ready soon.
+        arguments << QStringLiteral("-c:v") << QStringLiteral("libx264") << QStringLiteral("-preset")
+                  << QStringLiteral("veryfast") << QStringLiteral("-crf") << QStringLiteral("23")
+                  << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p")
+                  << QStringLiteral("-vf") << QStringLiteral("scale=-2:'min(1080,ih)'")
+                  << QStringLiteral("-force_key_frames")
+                  << QStringLiteral("expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+2))");
+    }
+    arguments << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-ac")
+              << QStringLiteral("2") << QStringLiteral("-b:a") << QStringLiteral("160k")
+              << QStringLiteral("-sn");
+    return arguments;
+}
+
+void MediaTools::makeRoomFor(const QString &deviceId)
+{
+    stopDevice(deviceId);
+    while (m_sessions.size() + m_streams.size() >= kMaxEncoders) {
+        QString oldestSession;
+        EncoderStream *oldestStream = nullptr;
+        QDateTime oldest;
+        for (const auto &session : std::as_const(m_sessions)) {
+            if (!oldest.isValid() || session->lastAccess < oldest) {
+                oldestSession = session->id;
+                oldest = session->lastAccess;
+            }
+        }
+        for (EncoderStream *stream : std::as_const(m_streams)) {
+            if (!oldest.isValid() || stream->lastUsed() < oldest) {
+                oldestStream = stream;
+                oldestSession.clear();
+                oldest = stream->lastUsed();
+            }
+        }
+        if (oldestStream != nullptr) {
+            oldestStream->abort();
+        } else {
+            stop(oldestSession);
+        }
+    }
+}
+
+std::shared_ptr<BodyStream> MediaTools::startStream(const EncodeRequest &request)
+{
+    makeRoomFor(request.deviceId);
+    // The file's own timestamps (`-copyts`, kept as they are by the muxer),
+    // so a stream that starts part-way lands at its place on the timeline.
+    QStringList arguments = encoderArguments(request, true);
+    arguments << QStringLiteral("-f") << QStringLiteral("mp4") << QStringLiteral("-movflags")
+              << QStringLiteral("frag_keyframe+empty_moov+default_base_moof+frag_discont")
+              << QStringLiteral("-avoid_negative_ts") << QStringLiteral("disabled")
+              << QStringLiteral("pipe:1");
+    auto *process = new QProcess(this);
+    process->setProgram(m_ffmpeg);
+    process->setArguments(arguments);
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    auto *stream = new EncoderStream(this, request, process);
+    m_streams.push_back(stream);
+    process->start();
+    qCInfo(logServer) << "stream: encoder started for" << request.titleId << "at" << request.startSeconds;
+    // Deleted later: the connection may drop it from inside its own signal.
+    return {stream, [](BodyStream *body) { body->deleteLater(); }};
+}
+
+QString MediaTools::startHls(const EncodeRequest &request)
 {
     // The same request again (a player re-reading the master playlist) joins
     // the live session.
     for (const auto &session : std::as_const(m_sessions)) {
-        const HlsRequest &live = session->request;
+        const EncodeRequest &live = session->request;
         if (!session->failed && live.titleId == request.titleId && live.deviceId == request.deviceId
             && live.audioIndex == request.audioIndex
             && qAbs(live.startSeconds - request.startSeconds) < 0.5) {
@@ -219,24 +417,7 @@ QString MediaTools::startHls(const HlsRequest &request)
             return session->id;
         }
     }
-    // One stream per device: what it played before is over.
-    const QStringList ids = m_sessions.keys();
-    for (const QString &id : ids) {
-        if (m_sessions.value(id)->request.deviceId == request.deviceId) {
-            stop(id);
-        }
-    }
-    while (m_sessions.size() >= kMaxSessions) {
-        QString oldest;
-        QDateTime oldestAccess;
-        for (const auto &session : std::as_const(m_sessions)) {
-            if (oldest.isEmpty() || session->lastAccess < oldestAccess) {
-                oldest = session->id;
-                oldestAccess = session->lastAccess;
-            }
-        }
-        stop(oldest);
-    }
+    makeRoomFor(request.deviceId);
 
     auto session = std::make_shared<Session>();
     session->id = randomHex(12);
@@ -246,25 +427,8 @@ QString MediaTools::startHls(const HlsRequest &request)
     session->startedAt = session->lastAccess;
     QDir().mkpath(session->directory);
 
-    QStringList arguments{QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"),
-                          QStringLiteral("-loglevel"), QStringLiteral("error")};
-    if (request.startSeconds > 0.0) {
-        arguments << QStringLiteral("-ss") << QString::number(request.startSeconds, 'f', 3);
-    }
-    arguments << QStringLiteral("-i") << QStringLiteral("file:") + request.path << QStringLiteral("-map")
-              << QStringLiteral("0:v:0?") << QStringLiteral("-map")
-              << QStringLiteral("0:a:%1?").arg(request.audioIndex);
-    if (request.copyVideo) {
-        arguments << QStringLiteral("-c:v") << QStringLiteral("copy");
-    } else {
-        arguments << QStringLiteral("-c:v") << QStringLiteral("libx264") << QStringLiteral("-preset")
-                  << QStringLiteral("veryfast") << QStringLiteral("-crf") << QStringLiteral("23")
-                  << QStringLiteral("-pix_fmt") << QStringLiteral("yuv420p")
-                  << QStringLiteral("-vf") << QStringLiteral("scale=-2:'min(1080,ih)'");
-    }
-    arguments << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-ac")
-              << QStringLiteral("2") << QStringLiteral("-b:a") << QStringLiteral("160k")
-              << QStringLiteral("-sn") << QStringLiteral("-f") << QStringLiteral("hls")
+    QStringList arguments = encoderArguments(request, false);
+    arguments << QStringLiteral("-f") << QStringLiteral("hls")
               << QStringLiteral("-hls_time") << QStringLiteral("2")
               << QStringLiteral("-hls_list_size") << QStringLiteral("0")
               << QStringLiteral("-hls_playlist_type") << QStringLiteral("event")
@@ -381,14 +545,55 @@ bool MediaTools::stopSession(const QString &titleId, const QString &sessionId)
     return true;
 }
 
-void MediaTools::terminate(QProcess *process)
+QStringList MediaTools::activeDevices() const
 {
-    if (process == nullptr || process->state() == QProcess::NotRunning) {
+    QStringList devices;
+    for (const auto &session : m_sessions) {
+        devices.push_back(session->request.deviceId);
+    }
+    for (const EncoderStream *stream : m_streams) {
+        devices.push_back(stream->request().deviceId);
+    }
+    devices.removeDuplicates();
+    return devices;
+}
+
+void MediaTools::stopDevice(const QString &deviceId)
+{
+    const QStringList ids = m_sessions.keys();
+    for (const QString &id : ids) {
+        if (m_sessions.value(id)->request.deviceId == deviceId) {
+            stop(id);
+        }
+    }
+    const QList<EncoderStream *> streams = m_streams;
+    for (EncoderStream *stream : streams) {
+        if (stream->request().deviceId == deviceId) {
+            stream->abort();
+        }
+    }
+}
+
+void MediaTools::retire(QProcess *process)
+{
+    if (process == nullptr) {
         return;
     }
-    process->terminate();
+    if (process->state() == QProcess::NotRunning) {
+        process->deleteLater();
+        return;
+    }
+    m_retiring.push_back(process);
+    connect(process, &QProcess::finished, this, [this, process] {
+        m_retiring.removeOne(process);
+        process->deleteLater();
+    });
     // ffmpeg finishes the segment it is writing on SIGTERM; one that does not
-    // stop in time is killed.
+    // stop in time is killed. A held encoder is let go so it sees the request.
+    process->terminate();
+#ifdef Q_OS_UNIX
+    ::kill(static_cast<pid_t>(process->processId()), SIGCONT);
+#endif
     QTimer::singleShot(kTerminateGraceMs, process, [process] {
         if (process->state() != QProcess::NotRunning) {
             process->kill();
@@ -405,21 +610,18 @@ void MediaTools::stop(const QString &sessionId)
     for (const auto &waiter : std::exchange(session->waiters, {})) {
         waiter(false);
     }
-    if (QProcess *process = session->process) {
-        session->process = nullptr;
+    const QString directory = session->directory;
+    if (QProcess *process = std::exchange(session->process, nullptr);
+        process != nullptr && process->state() != QProcess::NotRunning) {
         process->disconnect(this);
-        const QString directory = session->directory;
-        connect(process, &QProcess::finished, process, [process, directory] {
-            QDir(directory).removeRecursively();
-            process->deleteLater();
-        });
-        terminate(process);
-        if (process->state() == QProcess::NotRunning) {
-            QDir(directory).removeRecursively();
-            process->deleteLater();
-        }
+        connect(process, &QProcess::finished, process, [directory] { QDir(directory).removeRecursively(); });
+        retire(process);
     } else {
-        QDir(session->directory).removeRecursively();
+        if (process != nullptr) {
+            process->disconnect(this);
+            retire(process);
+        }
+        QDir(directory).removeRecursively();
     }
     qCInfo(logServer) << "hls: session" << sessionId << "stopped";
     emit sessionStopped(sessionId);
@@ -428,14 +630,16 @@ void MediaTools::stop(const QString &sessionId)
 void MediaTools::stopAll()
 {
     const QStringList ids = m_sessions.keys();
-    QVector<QProcess *> running;
     for (const QString &id : ids) {
-        if (QProcess *process = m_sessions.value(id)->process) {
-            running.push_back(process);
-        }
         stop(id);
     }
-    // Shutdown waits for every encoder, so none outlives the server.
+    const QList<EncoderStream *> streams = m_streams;
+    for (EncoderStream *stream : streams) {
+        stream->abort();
+    }
+    // Shutdown waits for every encoder, those asked to stop earlier too, so
+    // none outlives the server.
+    const QVector<QProcess *> running = m_retiring;
     for (QProcess *process : running) {
         if (!process->waitForFinished(kTerminateGraceMs)) {
             process->kill();
@@ -464,6 +668,11 @@ QVector<qint64> MediaTools::encoderProcessIds() const
     for (const auto &session : m_sessions) {
         if (session->process != nullptr && session->process->state() != QProcess::NotRunning) {
             ids.push_back(session->process->processId());
+        }
+    }
+    for (const EncoderStream *stream : m_streams) {
+        if (stream->process() != nullptr && stream->process()->state() != QProcess::NotRunning) {
+            ids.push_back(stream->process()->processId());
         }
     }
     return ids;
