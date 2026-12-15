@@ -362,3 +362,7 @@ marquee_add_test(tst_metadata_switch
 marquee_add_test(tst_metadata_models
     metadata/tst_metadata_models.cpp
 )
+
+# The standalone media server and the web client it serves.
+add_subdirectory(server)
+add_subdirectory(web)

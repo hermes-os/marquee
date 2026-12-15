@@ -69,6 +69,22 @@ public:
                              qint64 positionMs,
                              qint64 durationMs,
                              bool completed);
+    /// One stored progress row, as another device syncs it.
+    struct WatchProgressRow
+    {
+        QString mediaId;
+        qint64 positionMs{0};
+        qint64 durationMs{0};
+        bool completed{false};
+        QDateTime updatedAt;
+    };
+    /// Every progress row `profileId` has, in media id order.
+    [[nodiscard]] QVector<WatchProgressRow> watchProgress(const QString &profileId);
+    /// Stores `row` for `profileId` only when it is newer than the stored
+    /// row, keeping the row's own time, so devices that sync the same rows in
+    /// any order and any number of times agree. Returns whether it was
+    /// written. Throws on an empty profile, title or time.
+    bool mergeWatchProgress(const QString &profileId, const WatchProgressRow &row);
     /// Forgets every resume point and completion of `profileId` only,
     /// `WatchProgressStore.swift:126-131`'s `clearAll` on that profile's store;
     /// the titles and every other profile's progress stay. Deleting a profile

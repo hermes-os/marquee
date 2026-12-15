@@ -36,3 +36,6 @@ dist/
 
 # Untracked local scratch from earlier workflows; not a record
 .review/
+
+# Local evidence (web client screenshots) and scratch; attached to reviews, not committed
+.local/

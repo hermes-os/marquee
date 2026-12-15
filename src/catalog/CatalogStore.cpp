@@ -499,6 +499,55 @@ void CatalogStore::recordWatchProgress(const QString &profileId,
     executeOrThrow(query);
 }
 
+QVector<CatalogStore::WatchProgressRow> CatalogStore::watchProgress(const QString &profileId)
+{
+    QSqlQuery query = prepared(
+        m_database.connection(),
+        QStringLiteral("SELECT media_id, position_ms, duration_ms, completed, updated_at "
+                       "FROM watch_progress WHERE profile_id = ? ORDER BY media_id"));
+    query.addBindValue(profileId);
+    executeOrThrow(query);
+    QVector<WatchProgressRow> rows;
+    while (query.next()) {
+        rows.push_back(WatchProgressRow{.mediaId = query.value(0).toString(),
+                                        .positionMs = query.value(1).toLongLong(),
+                                        .durationMs = query.value(2).toLongLong(),
+                                        .completed = query.value(3).toBool(),
+                                        .updatedAt = parseTimestamp(query.value(4).toString())});
+    }
+    return rows;
+}
+
+bool CatalogStore::mergeWatchProgress(const QString &profileId, const WatchProgressRow &row)
+{
+    if (profileId.isEmpty() || row.mediaId.isEmpty() || !row.updatedAt.isValid()) {
+        throw std::runtime_error("A merged progress row needs a profile, a title and a time");
+    }
+    // The stored text is ISO 8601 UTC with milliseconds throughout, so text
+    // order is time order and the newer row wins in SQL without a read first.
+    // An equal time keeps the stored row, which makes a repeated merge a no-op.
+    QSqlQuery query = prepared(
+        m_database.connection(),
+        QStringLiteral("INSERT INTO watch_progress "
+                       "(profile_id, media_id, position_ms, duration_ms, completed, "
+                       "updated_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?) "
+                       "ON CONFLICT(profile_id, media_id) DO UPDATE SET "
+                       "position_ms = excluded.position_ms, "
+                       "duration_ms = excluded.duration_ms, "
+                       "completed = excluded.completed, "
+                       "updated_at = excluded.updated_at "
+                       "WHERE excluded.updated_at > watch_progress.updated_at"));
+    query.addBindValue(profileId);
+    query.addBindValue(row.mediaId);
+    query.addBindValue(row.positionMs);
+    query.addBindValue(row.durationMs);
+    query.addBindValue(row.completed ? 1 : 0);
+    query.addBindValue(formatTimestamp(row.updatedAt));
+    executeOrThrow(query);
+    return query.numRowsAffected() > 0;
+}
+
 void CatalogStore::clearWatchProgress(const QString &profileId)
 {
     QSqlQuery query = prepared(

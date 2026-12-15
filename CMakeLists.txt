@@ -278,6 +278,8 @@ install(TARGETS marquee
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
+include(cmake/MarqueeServer.cmake)
+
 if(MARQUEE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
