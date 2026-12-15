@@ -20,6 +20,7 @@ constexpr int kProbeTimeoutMs = 20'000;
 constexpr int kReadyTimeoutMs = 30'000;
 constexpr int kTerminateGraceMs = 3'000;
 constexpr int kMaxSessions = 4;
+constexpr int kReadySegments = 3;
 
 [[nodiscard]] QString randomHex(int bytes)
 {
@@ -264,7 +265,7 @@ QString MediaTools::startHls(const HlsRequest &request)
     arguments << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-ac")
               << QStringLiteral("2") << QStringLiteral("-b:a") << QStringLiteral("160k")
               << QStringLiteral("-sn") << QStringLiteral("-f") << QStringLiteral("hls")
-              << QStringLiteral("-hls_time") << QStringLiteral("4")
+              << QStringLiteral("-hls_time") << QStringLiteral("2")
               << QStringLiteral("-hls_list_size") << QStringLiteral("0")
               << QStringLiteral("-hls_playlist_type") << QStringLiteral("event")
               << QStringLiteral("-hls_flags") << QStringLiteral("independent_segments+temp_file")
@@ -328,8 +329,14 @@ void MediaTools::checkReady(const QString &sessionId)
     if (!session || session->waiters.isEmpty()) {
         return;
     }
+    // A growing (EVENT) playlist is a live one to a player, and a live
+    // playlist starts three segments back from its end: Chromium's native
+    // HLS refuses one that is shorter. The stream is ready at three
+    // segments, or at whatever the encoder wrote once it is done.
     QFile playlist(QDir(session->directory).filePath(QStringLiteral("index.m3u8")));
-    const bool ready = playlist.open(QIODevice::ReadOnly) && playlist.readAll().contains(".ts");
+    const QByteArray text = playlist.open(QIODevice::ReadOnly) ? playlist.readAll() : QByteArray();
+    const bool done = session->process == nullptr && !session->failed;
+    const bool ready = text.count("#EXTINF") >= kReadySegments || (done && text.contains(".ts"));
     const bool timedOut = session->startedAt.msecsTo(QDateTime::currentDateTimeUtc()) > kReadyTimeoutMs;
     if (!ready && !session->failed && !timedOut) {
         return;
