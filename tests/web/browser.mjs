@@ -427,11 +427,45 @@ async function run(page, server, tape, library) {
   await page.waitFor(player(`window.marquee.state.player.debug().position > ${pausedAt + 2}`), { message: 'playback carried on after the pause' });
   const resumed = await playerSample(page);
   check(resumed.position < pausedAt + 5 && !resumed.error, `resumed where it paused (${pausedAt.toFixed(1)} -> ${resumed.position.toFixed(1)})`);
+  // The same stream well past its first minute, at four times the speed to
+  // keep the run short (review round 3: once what lay behind playback was
+  // dropped, the stream lost track of how far it had read and read the rest
+  // of the film at once). Read-ahead stays within the limit at every sample.
+  await page.eval(`window.marquee.state.player.video.playbackRate = 4`);
+  let fast = resumed;
+  for (let second = 0; second < 18; second += 1) {
+    await sleep(1000);
+    const now = await playerSample(page);
+    check(!now.error, `no media error at ${now.position.toFixed(1)} s (${now.error})`);
+    check(now.position > fast.position + 1.5, `fast playback advanced (${fast.position.toFixed(2)} -> ${now.position.toFixed(2)}, ${JSON.stringify(now.buffered)})`);
+    checkReadAhead(now);
+    fast = now;
+  }
+  await page.eval(`window.marquee.state.player.video.playbackRate = 1`);
+  check(fast.position > 90, `one stream played past its first minute (${fast.position.toFixed(1)} s)`);
+  check(fast.opens === resumed.opens, `still the first stream (${resumed.opens} -> ${fast.opens} opened)`);
+  check(fast.buffered[0][0] > 20, `what lies behind playback was dropped (${JSON.stringify(fast.buffered)})`);
+  // Back 10 seconds lands in what is kept behind playback: no new stream.
+  await showHud(page);
+  await page.tap('button[aria-label="Back 10 seconds"]');
+  await page.waitFor(player(`window.marquee.state.player.debug().position < ${fast.position - 7}`), { message: '-10 s past the first minute' });
+  const minus10 = await playerSample(page);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${minus10.position + 2}`), { timeout: 10000, message: 'playing after -10 s' });
+  const afterMinus10 = await playerSample(page);
+  check(afterMinus10.opens === fast.opens, `-10 s needed no new stream (${fast.opens} -> ${afterMinus10.opens})`);
+  checkReadAhead(afterMinus10);
+  // A skip back behind what is kept opens a stream there and plays on.
+  const behind = Math.max(1, Math.floor(afterMinus10.buffered[0][0] - 20));
+  await page.eval(`window.marquee.state.player.video.currentTime = ${behind}`);
+  await page.waitFor(player(`window.marquee.state.player.debug().position > ${behind + 2}`), { timeout: 15000, message: `playing after the skip back to ${behind} s` });
+  const backBehind = await playerSample(page);
+  check(backBehind.position < behind + 6 && backBehind.opens === afterMinus10.opens + 1, `the skip back behind the buffer opened one stream and landed (${backBehind.position.toFixed(2)}, ${backBehind.opens} opened)`);
   // Skip forward past what is buffered, then back into the older range:
   // playback runs on across that range's end (review round 2: it waited
   // there for the forward stream to read the rest of the film).
-  const startRange = resumed.buffered.find(([start, end]) => resumed.position >= start && resumed.position <= end);
-  check(startRange, `the playhead is in a buffered range (${JSON.stringify(resumed.buffered)})`);
+  const current = await playerSample(page);
+  const startRange = current.buffered.find(([start, end]) => current.position >= start && current.position <= end);
+  check(startRange, `the playhead is in a buffered range (${JSON.stringify(current.buffered)})`);
   const forward = Math.ceil(startRange[1] + 12);
   await page.eval(`window.marquee.state.player.video.currentTime = ${forward}`);
   await page.waitFor(player(`window.marquee.state.player.debug().position > ${forward + 1}`), { timeout: 20000, message: `playing after the skip to ${forward} s` });

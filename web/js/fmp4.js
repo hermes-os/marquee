@@ -164,14 +164,17 @@ export function rangeAt(ranges, time) {
 }
 
 // Whether the stream being read is what playback needs next: what it has
-// written (from its start to where it has reached) is, or runs on from, the
-// range the playhead is in; or the playhead stands in a hole the stream is
-// about to fill (a seek it was opened for, or just past what it delivered).
+// written (from its start to its edge, where it has reached) is, or runs on
+// from, the range the playhead is in; or the playhead stands at the edge,
+// in the hole the stream is about to fill (a seek it was opened for, or
+// just past what it delivered). A hole behind the edge is never filled by
+// it: what lay there was dropped behind playback or evicted by the browser.
 export function feeds(ranges, time, stream) {
   if (!stream) return false;
+  const edge = Math.max(stream.reached, stream.start);
   const range = rangeAt(ranges, time);
-  if (range) return range[0] <= Math.max(stream.reached, stream.start) + 0.5 && range[1] >= stream.start - 0.5;
-  return time >= stream.start - 1 && time <= Math.max(stream.reached, stream.start) + 3;
+  if (range) return range[0] <= edge + 0.5 && range[1] >= stream.start - 0.5;
+  return time >= edge - 1 && time <= edge + 3;
 }
 
 // What to do now: `nudge` moves the playhead over a small hole into the
@@ -190,6 +193,20 @@ export function plan(ranges, time, stream, endAt = Infinity, stalled = false) {
   if (range && (range[1] >= endAt - 0.5 || range[1] - time >= REFILL_BELOW_S)) return decision;
   decision.open = from;
   return decision;
+}
+
+// How far the stream has written, given the buffered ranges after it
+// appended a fragment: the end of the range holding the edge it had
+// reached before (its start, at first), or of a range beginning just after
+// that edge (audio may begin a few hundredths after the point asked for).
+// Everything after a stream's start is its own (opening one drops what lay
+// there), so the latest such range is where it wrote. The edge, not the
+// start, is followed: what lies behind playback is dropped as it plays, so a
+// minute in the range no longer holds the stream's start.
+export function writtenTo(ranges, stream) {
+  const edge = Math.max(stream.reached, stream.start);
+  const own = ranges.filter(([start, end]) => start <= edge + 1 && end >= edge - 0.5).pop();
+  return own ? Math.max(edge, own[1]) : edge;
 }
 
 // Whether a stream that feeds the playhead should wait before reading on.
@@ -444,14 +461,11 @@ export class Fmp4Stream {
     this.noteReached(stream);
   }
 
-  // The stream has written up to the end of the range that holds its
-  // start (the later one, when a range ended just before it). Where that
-  // range begins just after a waiting playhead (audio may begin a few
-  // hundredths after the point asked for), playback moves into it.
+  // Moves the stream's edge on to what it has written. Where what it wrote
+  // begins just after a waiting playhead, playback moves into it.
   noteReached(stream) {
     const ranges = this.ranges();
-    const own = ranges.filter(([start, end]) => start <= stream.start + 1 && end >= stream.start).pop();
-    if (own) stream.reached = Math.max(stream.reached, own[1]);
+    stream.reached = writtenTo(ranges, stream);
     const decision = plan(ranges, this.video.currentTime, stream, this.endAt, this.stalled());
     if (decision.nudge !== undefined) this.video.currentTime = decision.nudge;
   }

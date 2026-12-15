@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Boxes, codecsOf, feeds, holds, plan } from '../../../web/js/fmp4.js';
+import { Boxes, codecsOf, feeds, holds, plan, writtenTo } from '../../../web/js/fmp4.js';
 
 function box(type, ...children) {
   const body = children.reduce((all, part) => [...all, ...part], []);
@@ -87,6 +87,26 @@ test('a stream extending the playhead\'s range is left to read', () => {
 test('the stream still feeds the range once what lies behind playback is dropped', () => {
   assert.equal(feeds([[70, 130]], 100, stream(0, 130)), true);
   assert.deepEqual(plan([[70, 130]], 100, stream(0, 130)), {});
+});
+
+// Review round 3: a minute into a stream its range no longer holds its
+// start; the edge it has written to still follows the range's end.
+test('the stream\'s edge follows what it wrote, not where it started', () => {
+  assert.equal(writtenTo([[0, 51.93]], stream(0)), 51.93);
+  assert.equal(writtenTo([[41.79, 125.06]], stream(0, 123)), 125.06);
+  assert.equal(writtenTo([[95, 162]], stream(0, 160)), 162);
+  // A first fragment beginning just after the point asked for, or after a
+  // range that ends there.
+  assert.equal(writtenTo([[0, 72.92], [72.95, 80]], stream(72.92)), 80);
+  assert.equal(writtenTo([[69.03, 75]], stream(69)), 75);
+  // Nothing written yet (the init segment): an older range ending just
+  // before the start is not the stream's.
+  assert.equal(writtenTo([[0, 68.8]], stream(69)), 69);
+});
+
+test('a skip back behind what was dropped is not a hole the stream will fill', () => {
+  assert.equal(feeds([[160, 262]], 100, stream(0, 262)), false);
+  assert.deepEqual(plan([[160, 262]], 100, stream(0, 262)), { stop: true, open: 100 });
 });
 
 test('a stream whose first fragment begins just after the playhead\'s range still feeds it', () => {
