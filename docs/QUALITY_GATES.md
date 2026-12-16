@@ -64,6 +64,7 @@ Run one target with `ctest --test-dir build/v3-debug -R '<regex>'
 | Search | `^tst_search_session$`, `^tst_search_screen$` |
 | Media server (`/api/v1`: pairing and unpairing beside a running server, catalog, Range, fragmented MP4 and HLS encoders, subtitles, story, watch state, Kids scope) | `^tst_media_server$` |
 | Web app (pure modules, then the whole app in headless Chromium against `marquee-server`; screenshots in `.local/shots/`) | `^web_unit$`, `^web_browser$` |
+| Build system: finding libmpv (`cmake/Mpv.cmake`, including an `mpv.pc` pkg-config cannot fully read, as on Homebrew) | `^cmake_mpv_probe$` |
 | Desktop media-server client (catalog migration 9, both `/api/v1` dialects, sync and watch state, pairing, the cloud library, Settings' Media Servers, the shell with a server beside a folder, streaming through libmpv) | `^tst_remote_sync$`, `^tst_remote_servers$`, `^tst_remote_settings$`, `^tst_remote_shell$`, `^tst_catalog_bootstrap$` |
 
 Change-specific additions:
@@ -112,7 +113,10 @@ Change-specific additions:
   with skips acceptance.
 - `web_browser` drives Chromium on Linux with phone and tablet viewports, touch
   events and emulated safe areas, against a real `marquee-server` and a
-  synthetic library. It reports a skip without Chromium or ffmpeg. It proves
+  synthetic library. It reports a skip without Chromium or ffmpeg, and fails
+  at once with a browser that cannot decode H.264 and AAC (Google's own
+  Chromium snapshots); CMake prefers Google Chrome where both are installed,
+  and `-DMARQUEE_CHROMIUM=` picks another. It proves
   layout, flows, playback in Chromium's own decoders and offline behavior; it
   says nothing about Safari, iOS full-screen video or a real lock screen.
 - `tests/support/GuiThreadIoProbe.hpp` counts the file system calls the GUI

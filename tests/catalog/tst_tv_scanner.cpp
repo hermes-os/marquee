@@ -13,6 +13,7 @@
 #include "catalog/CatalogStore.hpp"
 #include "catalog/LibraryScanner.hpp"
 #include "models/ShowsModel.hpp"
+#include "support/FileSystemFeatures.hpp"
 
 namespace
 {
@@ -309,6 +310,8 @@ private slots:
     // over, and the catalog store, every episode it could read.
     void aTvRootWithUnreadableEntriesStoresTheEpisodesItCouldRead()
     {
+        MARQUEE_REQUIRE_POSIX_PERMISSIONS();
+        MARQUEE_REQUIRE_SYMLINKS();
         QTemporaryDir library;
         QTemporaryDir catalogDir;
         QVERIFY(writeTvFixture(library.path()));

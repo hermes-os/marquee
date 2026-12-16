@@ -260,6 +260,13 @@ public:
     /// device can still play a file to its tracks. Production code never
     /// calls this; it is test-only surface on the same terms as the others.
     Q_INVOKABLE void useNullAudioOutputForTest();
+    /// The null audio output and no video, for a test that hands the item
+    /// its render context's arrival by hand with no context behind it.
+    /// Without a render context the `libmpv` video output cannot start, and
+    /// libmpv before 0.38 (Ubuntu 24.04 ships 0.37) then ends a file that also
+    /// has audio with an error instead of playing its audio alone, as later
+    /// versions do. Production code never calls this.
+    Q_INVOKABLE void playAudioOnlyForTest();
     /// libmpv's live `sub-scale`, read back for the covering test. Empty
     /// without a core.
     [[nodiscard]] QString subScaleForTest() const;

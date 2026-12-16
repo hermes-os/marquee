@@ -1161,6 +1161,14 @@ void MpvVideoItem::useNullAudioOutputForTest()
     }
 }
 
+void MpvVideoItem::playAudioOnlyForTest()
+{
+    useNullAudioOutputForTest();
+    if (m_core) {
+        mpv_set_property_string(m_core.get(), "vid", "no");
+    }
+}
+
 void MpvVideoItem::selectAudioTrack(int id)
 {
     if (!m_core) {

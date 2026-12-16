@@ -203,7 +203,8 @@ private:
     /// the cases that judge it wait for the length. Without an OpenGL scene
     /// graph the item never gets its render context, so the context's arrival
     /// is delivered through the item's own slot, as tst_player_tracks does,
-    /// with the null audio output because the host has no sound device.
+    /// with the null audio output because the host has no sound device and
+    /// no video because no context stands behind the slot.
     [[nodiscard]] static bool fileIsOpen(QQuickWindow *window)
     {
         auto *video = window->findChild<MpvVideoItem *>(QStringLiteral("videoSurface"));
@@ -212,7 +213,7 @@ private:
         }
         QSGRendererInterface *renderer = window->rendererInterface();
         if (renderer == nullptr || renderer->graphicsApi() != QSGRendererInterface::OpenGL) {
-            video->useNullAudioOutputForTest();
+            video->playAudioOnlyForTest();
             if (!QMetaObject::invokeMethod(video, "onRenderContextReady")) {
                 return false;
             }

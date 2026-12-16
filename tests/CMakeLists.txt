@@ -1,7 +1,17 @@
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Test)
 
+# Test programs, and the programs tests start, are console programs on every
+# system: a Windows GUI-subsystem binary has no standard output for QTest to
+# report to, and a macOS bundle hides the binary inside Contents/MacOS.
+function(marquee_console_program target)
+    set_target_properties(${target} PROPERTIES
+        WIN32_EXECUTABLE FALSE
+        MACOSX_BUNDLE FALSE)
+endfunction()
+
 function(marquee_add_test target)
     qt_add_executable(${target} ${ARGN})
+    marquee_console_program(${target})
     target_link_libraries(${target} PRIVATE
         marquee_core
         marquee_coreplugin
@@ -53,6 +63,11 @@ set_tests_properties(tst_sidebar_navigation_hidpi PROPERTIES
 marquee_add_test(tst_startup_smoke
     navigation/tst_startup_smoke.cpp
 )
+# The app is `marquee` on Linux, `Marquee.exe` on Windows and inside
+# `Marquee.app` on macOS: the test starts the file the build made.
+target_compile_definitions(tst_startup_smoke PRIVATE
+    MARQUEE_APP_BINARY="$<TARGET_FILE:marquee>")
+add_dependencies(tst_startup_smoke marquee)
 
 marquee_add_test(tst_settings_store
     navigation/tst_settings_store.cpp
@@ -201,10 +216,13 @@ target_link_libraries(marquee_watch_progress_shutdown_child PRIVATE
 )
 marquee_set_project_warnings(marquee_watch_progress_shutdown_child)
 marquee_enable_sanitizers(marquee_watch_progress_shutdown_child)
+marquee_console_program(marquee_watch_progress_shutdown_child)
 
 marquee_add_test(tst_watch_progress_process
     playback/tst_watch_progress_process.cpp
 )
+target_compile_definitions(tst_watch_progress_process PRIVATE
+    MARQUEE_SHUTDOWN_CHILD_BINARY="$<TARGET_FILE:marquee_watch_progress_shutdown_child>")
 add_dependencies(tst_watch_progress_process marquee_watch_progress_shutdown_child)
 
 # The keys' timing runs on a clock the test moves by hand, so it needs no
@@ -368,6 +386,21 @@ marquee_add_test(tst_metadata_switch
 marquee_add_test(tst_metadata_models
     metadata/tst_metadata_models.cpp
 )
+
+# cmake/Mpv.cmake against made-up libmpv installs: a pkg-config answer with
+# no library in it (Homebrew's mpv.pc, whose private requirements are
+# keg-only) must still link libmpv or stop the configure.
+if(PKG_CONFIG_EXECUTABLE)
+    add_test(NAME cmake_mpv_probe
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/mpv-probe
+            -DGENERATOR=${CMAKE_GENERATOR}
+            -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+            -DPKG_CONFIG_EXECUTABLE=${PKG_CONFIG_EXECUTABLE}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/MpvProbe.cmake
+    )
+endif()
 
 # The standalone media server and the web client it serves.
 add_subdirectory(remote)

@@ -361,8 +361,14 @@ FocusScope {
         acceptLabel: qsTr("Add Folder")
         // The panel stays inside the theater window rather than opening a
         // second top-level over a fullscreen surface, and its close hands
-        // the remote straight back to the page.
-        popupType: Popup.Item
+        // the remote straight back to the page. Qt 6.10 gave Qt's own
+        // dialogs a window of their own unless `popupType` says Item; before
+        // 6.10 they always open inside the window and have no such property,
+        // so it is set only where it exists.
+        Component.onCompleted: {
+            if ("popupType" in folderDialog)
+                folderDialog.popupType = Popup.Item
+        }
         onAccepted: root.folderPanelForTv
             ? root.session.addTvShowsRoot(selectedFolder.toString())
             : root.session.addLibraryRoot(selectedFolder.toString())

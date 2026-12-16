@@ -98,6 +98,22 @@ jobs:
           brew update
           brew install qt mpv ninja pkgconf ffmpeg
 
+      # mpv.pc names keg-only formulas (libarchive among them) in its private
+      # requirements, and pkg-config refuses every flag query for mpv until it
+      # can see them, which Homebrew leaves to the user.
+      - name: pkg-config path
+        run: |
+          brew_prefix="$(brew --prefix)"
+          search=""
+          for formula in $(brew info --json=v2 --installed \
+              | jq -r '.formulae[] | select(.keg_only) | .name'); do
+            if [ -d "$brew_prefix/opt/$formula/lib/pkgconfig" ]; then
+              search="$search${search:+:}$brew_prefix/opt/$formula/lib/pkgconfig"
+            fi
+          done
+          echo "PKG_CONFIG_PATH=$search${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+          PKG_CONFIG_PATH="$search" pkg-config --print-errors --libs mpv
+
       - name: Configure
         run: |
           cmake -S . -B build/ci -G Ninja \

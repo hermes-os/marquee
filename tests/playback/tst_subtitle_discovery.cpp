@@ -5,6 +5,7 @@
 #include <QTest>
 
 #include "playback/SubtitleDiscovery.hpp"
+#include "support/FileSystemFeatures.hpp"
 
 namespace
 {
@@ -131,6 +132,7 @@ private slots:
 
     void aSubfolderReachedUnderTwoNamesIsScannedOnce()
     {
+        MARQUEE_REQUIRE_SYMLINKS();
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         QVERIFY(touch(directory.path(), "Example.mkv"));

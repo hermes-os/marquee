@@ -19,6 +19,7 @@
 #include "catalog/CatalogDatabase.hpp"
 #include "catalog/LibraryScanner.hpp"
 #include "profiles/ProfileStore.hpp"
+#include "support/FileSystemFeatures.hpp"
 
 namespace
 {
@@ -623,6 +624,7 @@ private slots:
 
     void startupLoadsTheReadableFilesOfRootsWithUnreadableEntries()
     {
+        MARQUEE_REQUIRE_POSIX_PERMISSIONS();
         QTemporaryDir runtimeRoot;
         AppPaths::setRuntimeRoot(runtimeRoot.path());
         const auto restorePaths = qScopeGuard([] { AppPaths::clearRuntimeRoot(); });
@@ -676,6 +678,7 @@ private slots:
 
     void startupReportsAnUnwritableCatalogInsteadOfFailing()
     {
+        MARQUEE_REQUIRE_POSIX_PERMISSIONS();
         QTemporaryDir runtimeRoot;
         AppPaths::setRuntimeRoot(runtimeRoot.path());
         const auto restorePaths = qScopeGuard([] { AppPaths::clearRuntimeRoot(); });

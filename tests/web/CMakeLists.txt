@@ -3,11 +3,19 @@
 # the browser suite also needs chromium and ffmpeg and reports a skip without
 # them. Its screenshots land in .local/shots for review.
 find_program(MARQUEE_NODE node)
-find_program(MARQUEE_CHROMIUM NAMES chromium chromium-browser google-chrome-stable google-chrome)
+# The browser suite plays H.264 and AAC, which Google Chrome and distribution
+# builds of Chromium (Arch's, Debian's) decode and Google's own Chromium
+# snapshots do not. Where both are installed, as on GitHub's Ubuntu runners,
+# Chrome comes first. Set MARQUEE_CHROMIUM to choose another browser.
+find_program(MARQUEE_CHROMIUM NAMES google-chrome-stable google-chrome chromium chromium-browser)
 
 if(MARQUEE_NODE)
+    # Each test file is named: before Node 23, `node --test` takes a folder
+    # argument for a module to run rather than a place to look for tests.
+    file(GLOB MARQUEE_WEB_UNIT_TESTS CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/unit/*.test.mjs")
     add_test(NAME web_unit
-        COMMAND ${MARQUEE_NODE} --test ${CMAKE_CURRENT_SOURCE_DIR}/unit
+        COMMAND ${MARQUEE_NODE} --test ${MARQUEE_WEB_UNIT_TESTS}
     )
     set_tests_properties(web_unit PROPERTIES TIMEOUT 120)
 

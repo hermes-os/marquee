@@ -313,6 +313,11 @@ private slots:
         auto *dialog = shell.screen->findChild<QObject *>(QStringLiteral("folderDialog"));
         QVERIFY(dialog != nullptr);
         QVERIFY(!dialog->property("visible").toBool());
+        // Inside the theater window on every Qt: Qt 6.10 and later need
+        // popupType Item (0) for that, and earlier ones have no popupType.
+        const QVariant popupType = dialog->property("popupType");
+        QVERIFY2(!popupType.isValid() || popupType.toInt() == 0,
+                 qPrintable(popupType.toString()));
 
         press(shell, Qt::Key_Return);
         QTRY_VERIFY(dialog->property("visible").toBool());
@@ -328,7 +333,16 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(dialog, "close"));
         QTRY_VERIFY(!dialog->property("visible").toBool());
         // The remote comes back to the control that opened the panel.
-        QTRY_VERIFY(shell.screen->hasActiveFocus());
+        QTRY_VERIFY2(shell.screen->hasActiveFocus(),
+                     qPrintable(QStringLiteral("focus is on %1 (%2), window active: %3")
+                                    .arg(shell.window->activeFocusItem()
+                                             ? QString::fromLatin1(shell.window->activeFocusItem()
+                                                                       ->metaObject()->className())
+                                             : QStringLiteral("nothing"),
+                                         shell.window->activeFocusItem()
+                                             ? shell.window->activeFocusItem()->objectName()
+                                             : QString())
+                                    .arg(shell.window->isActive())));
         QVERIFY(focusedIs(shell, "addFolderControl"));
         shell.controller->settingsSession()->addLibraryRoot(
             QUrl::fromLocalFile(another.path()).toString());

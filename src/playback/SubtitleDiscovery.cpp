@@ -5,7 +5,10 @@
 #include <QSet>
 #include <QStringList>
 
+#include <optional>
+
 #include "playback/TrackSelection.hpp"
+#include "support/FileIdentity.hpp"
 
 namespace {
 
@@ -81,18 +84,25 @@ QList<SidecarSubtitle> discover(const QString &videoPath)
     // `gatherScanDirectories` (`SubtitleDiscovery.swift:67-90`): the video's
     // folder, then the four conventional subfolders, each scanned once even
     // when a symlink or a case-insensitive volume reaches it twice.
+    // A folder is known by its file identity, not its path: a canonical path
+    // keeps the spelling it was asked for on a case-insensitive volume
+    // (Windows, macOS, an exFAT drive), so `Subs` and `subs` would both pass.
     QList<QDir> directories{parent};
-    QSet<QString> seen{QFileInfo(parent.absolutePath()).canonicalFilePath()};
+    QSet<FileIdentity> seen;
+    if (const std::optional<FileIdentity> identity = readFileIdentity(parent.absolutePath())) {
+        seen.insert(*identity);
+    }
     for (const QString &name : {QStringLiteral("Subs"), QStringLiteral("subs"),
                                 QStringLiteral("Subtitles"), QStringLiteral("subtitles")}) {
         const QFileInfo sub(parent.filePath(name));
         if (!sub.isDir()) {
             continue;
         }
-        if (seen.contains(sub.canonicalFilePath())) {
+        const std::optional<FileIdentity> identity = readFileIdentity(sub.absoluteFilePath());
+        if (!identity || seen.contains(*identity)) {
             continue;
         }
-        seen.insert(sub.canonicalFilePath());
+        seen.insert(*identity);
         directories.append(QDir(sub.canonicalFilePath()));
     }
 

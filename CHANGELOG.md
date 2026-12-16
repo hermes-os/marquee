@@ -37,6 +37,18 @@ intermediate version bump.
   `.tar.gz`, an Arch package (`scripts/package-arch.sh`), a macOS `.dmg` of
   `Marquee.app` and a Windows installer and `.zip` with Qt and libmpv inside.
   `.github/workflows/v3-desktop.yml` builds, tests and packs on all four.
+- What the workflow's first run found on those systems is fixed. Settings'
+  folder dialog loads on Qt 6.8 and 6.9, which have no `popupType` (on 6.8
+  the whole window failed to load). A macOS build no longer links without
+  libmpv when pkg-config cannot read Homebrew's `mpv.pc`: it finds libmpv
+  where `mpv.pc` says it is and warns, or stops with an error. On Windows a
+  folder whose name starts with a dot (a `.Trash-1000` on a shared drive) is
+  no longer scanned into the library, and the tests run as console programs
+  that start the app and helpers the build made. On a case-insensitive drive
+  (Windows, macOS, exFAT) the subtitle folders `Subs` and `subs` are one
+  folder, so a sidecar is no longer listed twice. The web tests run on
+  Node 22, and the browser suite picks Google Chrome over a Chromium without
+  H.264 and AAC.
 
 - `marquee-server` serves the library to phones, tablets and TVs over the
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full

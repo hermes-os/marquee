@@ -243,6 +243,16 @@ async function run(page, server, tape, library) {
   step = 'connect and pair';
   await page.viewport(390, 844);
   await page.goto(`${server.url}/`);
+  // Every clip here, direct or converted, is H.264 with AAC. A Chromium built
+  // without the proprietary codecs (Google's snapshots) plays none of them,
+  // so say so here rather than as a stalled player later on.
+  const codecs = await page.eval(`({
+    direct: document.createElement('video').canPlayType('video/mp4; codecs="avc1.640028,mp4a.40.2"'),
+    mse: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"'),
+  })`);
+  check(codecs.direct !== '' && codecs.mse,
+    `${args.chromium} cannot decode H.264 and AAC (${JSON.stringify(codecs)}); `
+    + 'use Google Chrome or a Chromium with the proprietary codecs (cmake -DMARQUEE_CHROMIUM=...)');
   await page.waitFor(`document.querySelector('input[name=server]') && document.querySelector('input[name=server]').value === ${JSON.stringify(server.url)}`,
     { message: 'the connect form, prefilled with this server' });
   await page.screenshot(path.join(shots, 'connect.png'));

@@ -42,6 +42,11 @@ target_link_libraries(marquee-server PRIVATE
 
 marquee_set_project_warnings(marquee-server)
 marquee_enable_sanitizers(marquee-server)
+# A service that logs to its terminal: a console program on Windows and a
+# plain binary, not an application bundle, on macOS.
+set_target_properties(marquee-server PROPERTIES
+    WIN32_EXECUTABLE FALSE
+    MACOSX_BUNDLE FALSE)
 
 install(TARGETS marquee-server
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

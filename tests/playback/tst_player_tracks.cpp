@@ -123,10 +123,11 @@ private:
     /// handed the item a render context: the context's arrival is the only
     /// step this host cannot take, and it is delivered through the item's own
     /// slot. The audio output is the null one because the host has no sound
-    /// device.
+    /// device, and the video is off because no context stands behind the
+    /// slot (see playAudioOnlyForTest).
     void open(MpvVideoItem &video, const QString &path = QString())
     {
-        video.useNullAudioOutputForTest();
+        video.playAudioOnlyForTest();
         video.setSource(QUrl::fromLocalFile(path.isEmpty() ? m_clip : path));
         QVERIFY(QMetaObject::invokeMethod(&video, "onRenderContextReady"));
     }
@@ -315,7 +316,7 @@ private slots:
 
         MpvVideoItem video;
         video.setDefaultSubtitleLanguage(QStringLiteral("French"));
-        video.useNullAudioOutputForTest();
+        video.playAudioOnlyForTest();
         video.setSource(QUrl::fromLocalFile(plain));
         QVERIFY(QMetaObject::invokeMethod(&video, "onRenderContextReady"));
 
@@ -734,7 +735,7 @@ private slots:
     void aPauseBeforeTheSurfaceArrivesSurvivesIt()
     {
         MpvVideoItem video;
-        video.useNullAudioOutputForTest();
+        video.playAudioOnlyForTest();
         video.setSource(QUrl::fromLocalFile(m_clip));
         video.pause();
         QTRY_VERIFY_WITH_TIMEOUT(video.paused(), 5000);

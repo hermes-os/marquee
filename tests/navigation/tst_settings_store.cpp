@@ -7,6 +7,7 @@
 
 #include "app/AppPaths.hpp"
 #include "settings/SettingsStore.hpp"
+#include "support/FileSystemFeatures.hpp"
 
 class SettingsStoreTest final : public QObject
 {
@@ -78,6 +79,7 @@ private slots:
 
     void reportsWriteFailuresWhenSettingsAreReadOnly()
     {
+        MARQUEE_REQUIRE_POSIX_PERMISSIONS();
         QTemporaryDir runtimeRoot;
         AppPaths::setRuntimeRoot(runtimeRoot.path());
         AppPaths::ensureDirectories();

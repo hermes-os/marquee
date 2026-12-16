@@ -17,6 +17,7 @@
 #include "catalog/CatalogStore.hpp"
 #include "catalog/LibraryScanner.hpp"
 #include "models/LibraryModel.hpp"
+#include "support/FileSystemFeatures.hpp"
 
 namespace
 {
@@ -310,6 +311,7 @@ private slots:
 
     void scanExcludesASymlinkResolvingOutsideTheRoot()
     {
+        MARQUEE_REQUIRE_SYMLINKS();
         QTemporaryDir outside;
         QTemporaryDir library;
         QVERIFY(writeMediaFile(outside.path(), QStringLiteral("Elsewhere.2020.mkv")));
@@ -326,6 +328,7 @@ private slots:
 
     void scanDoesNotDescendIntoASymlinkedDirectory()
     {
+        MARQUEE_REQUIRE_SYMLINKS();
         QTemporaryDir outside;
         QTemporaryDir library;
         QVERIFY(writeMediaFile(outside.path(), QStringLiteral("Elsewhere.2020.mkv")));
@@ -342,6 +345,7 @@ private slots:
 
     void scanReportsASubtreeItCannotEnumerateAsIncomplete()
     {
+        MARQUEE_REQUIRE_POSIX_PERMISSIONS();
         QTemporaryDir library;
         QVERIFY(writeMediaFile(library.path(), QStringLiteral("Moon.2009.mkv")));
         const QString locked = QDir(library.path()).filePath(QStringLiteral("Archive"));
@@ -357,6 +361,7 @@ private slots:
 
     void scanDoesNotListABrokenSymlinkAndKeepsTheGoodFiles()
     {
+        MARQUEE_REQUIRE_SYMLINKS();
         QTemporaryDir library;
         QVERIFY(writeMediaFile(library.path(), QStringLiteral("Moon.2009.mkv")));
         QVERIFY(writeMediaFile(library.path(), QStringLiteral("Arrival (2016)/Arrival (2016).mkv")));
@@ -492,6 +497,7 @@ private slots:
 
     void aBrokenSymlinkNamedLikeMediaDoesNotFailTheCatalogWrite()
     {
+        MARQUEE_REQUIRE_SYMLINKS();
         QTemporaryDir dataDirectory;
         QTemporaryDir library;
         const QString catalogPath =
@@ -518,6 +524,7 @@ private slots:
     // readable is no better than one that failed to load.
     void aPartiallyReadableRootStoresWhatItReadAndRemovesNothing()
     {
+        MARQUEE_REQUIRE_POSIX_PERMISSIONS();
         QTemporaryDir dataDirectory;
         QTemporaryDir library;
         const QString catalogPath =
@@ -762,6 +769,7 @@ private slots:
 
     void scanIgnoresASymlinkedPoster()
     {
+        MARQUEE_REQUIRE_SYMLINKS();
         QTemporaryDir outside;
         QTemporaryDir library;
         QVERIFY(writeFile(outside.path(), QStringLiteral("elsewhere.jpg"),
@@ -1020,6 +1028,7 @@ private slots:
 
     void aPartiallyReadableRootKeepsItsPreviouslyCatalogedRows()
     {
+        MARQUEE_REQUIRE_POSIX_PERMISSIONS();
         QTemporaryDir dataDirectory;
         QTemporaryDir library;
         const QString catalogPath =

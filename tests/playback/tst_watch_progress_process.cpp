@@ -60,9 +60,7 @@ private slots:
         AppPaths::setRuntimeRoot(runtimeRoot.path());
         const auto restorePaths = qScopeGuard([] { AppPaths::clearRuntimeRoot(); });
 
-        const QString childPath = QDir(QCoreApplication::applicationDirPath())
-                                       .filePath(QStringLiteral(
-                                           "marquee_watch_progress_shutdown_child"));
+        const QString childPath = QStringLiteral(MARQUEE_SHUTDOWN_CHILD_BINARY);
         QVERIFY2(QFileInfo::exists(childPath),
                  qPrintable(QStringLiteral("missing child executable: %1")
                                 .arg(childPath)));

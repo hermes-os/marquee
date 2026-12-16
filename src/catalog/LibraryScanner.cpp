@@ -41,6 +41,18 @@ namespace
 constexpr QDir::Filters libraryEntryFilters =
     QDir::Files | QDir::Dirs | QDir::NoSymLinks | QDir::NoDotAndDotDot;
 
+/// A directory's entries under the walk's containment rules. QDir leaves out
+/// dot-names only where the system calls them hidden, and Windows goes by the
+/// hidden attribute alone, so `.Trash-1000` on a shared drive is dropped here.
+[[nodiscard]] QFileInfoList libraryEntries(const QString &directoryPath)
+{
+    QFileInfoList entries = QDir(directoryPath).entryInfoList(libraryEntryFilters);
+    entries.removeIf([](const QFileInfo &entry) {
+        return entry.fileName().startsWith(QLatin1Char('.'));
+    });
+    return entries;
+}
+
 // CatalogContentPolicy.swift:90.
 const QStringList &imageExtensions()
 {
@@ -132,7 +144,7 @@ LibraryScanner::MediaStat &mediaStatOverride()
 [[nodiscard]] QSet<QString> fileNamesIn(const QString &directoryPath)
 {
     QSet<QString> names;
-    const QFileInfoList entries = QDir(directoryPath).entryInfoList(libraryEntryFilters);
+    const QFileInfoList entries = libraryEntries(directoryPath);
     for (const QFileInfo &entry : entries) {
         if (!entry.isDir()) {
             names.insert(entry.fileName());
@@ -318,8 +330,7 @@ const QVector<QRegularExpression> &episodeExpressions()
 
     bool complete = true;
 
-    const QFileInfoList entries =
-        QDir(directoryPath).entryInfoList(libraryEntryFilters);
+    const QFileInfoList entries = libraryEntries(directoryPath);
 
     // Folder artwork can be listed after the media file it belongs to, so the
     // directory's file names are collected before any of them is turned into an

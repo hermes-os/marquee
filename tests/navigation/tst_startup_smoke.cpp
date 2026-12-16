@@ -1,5 +1,3 @@
-#include <QCoreApplication>
-#include <QDir>
 #include <QProcess>
 #include <QFileInfo>
 #include <QTest>
@@ -8,30 +6,14 @@ class StartupSmokeTest final : public QObject
 {
     Q_OBJECT
 
-private:
-    static QString marqueeExecutable()
-    {
-        const QDir basePath = QDir::currentPath();
-        const QStringList candidates = {
-            basePath.filePath(QStringLiteral("../marquee")),
-            basePath.filePath(QStringLiteral("../../marquee")),
-            basePath.filePath(QStringLiteral("../../../marquee")),
-            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../marquee")),
-            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../../marquee"))
-        };
-        for (const QString &candidate : candidates) {
-            if (QFileInfo::exists(candidate) && QFileInfo(candidate).isFile()) {
-                return candidate;
-            }
-        }
-        return {};
-    }
-
 private slots:
     void startsInTestMode()
     {
-        const QString executable = marqueeExecutable();
-        QVERIFY2(!executable.isEmpty(), "Could not locate built marquee executable");
+        // The build names the file: `marquee`, `Marquee.exe` or the binary
+        // inside `Marquee.app`.
+        const QString executable = QStringLiteral(MARQUEE_APP_BINARY);
+        QVERIFY2(QFileInfo(executable).isFile(),
+                 qPrintable(QStringLiteral("missing app executable: %1").arg(executable)));
 
         QProcess process;
         process.setProgram(executable);
