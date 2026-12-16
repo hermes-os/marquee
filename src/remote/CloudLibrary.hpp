@@ -7,8 +7,11 @@
 #include <QSet>
 #include <QString>
 #include <QTimer>
+#include <QUrlQuery>
 #include <QVariantList>
 #include <QVector>
+
+#include <optional>
 
 #include "remote/MediaApi.hpp"
 
@@ -21,6 +24,11 @@ class RemoteServers;
 /// nothing is kept and every call is refused. Everything goes through the
 /// open `/api/v1/cloud/*` routes, asynchronously on the GUI thread's network
 /// stack, so a slow server never holds the screen.
+///
+/// A show is requested a season at a time, as Tape Machine fetches it: a
+/// show search lists shows; choosing one opens it at season 1 and lists
+/// that season's packs (`kind=tv`), and the season steps up or down from
+/// there. The server lists no seasons, so the viewer picks the number.
 ///
 /// When a job the queue showed finishes successfully, `ingestFinished` asks
 /// for that server's catalog to be synced, so the new title appears without
@@ -35,8 +43,15 @@ class CloudLibrary final : public QObject
     /// `movie` or `show`.
     Q_PROPERTY(QString searchKind READ searchKind WRITE setSearchKind NOTIFY searchKindChanged)
     Q_PROPERTY(bool searching READ searching NOTIFY searchingChanged)
-    /// `title`, `detail`, `kind`, `requestable` for each result.
+    /// `title`, `detail`, `kind`, `requestable` and `action` for each
+    /// result. `action` is what Select does: `request`, `open` (a show, to
+    /// its seasons), or nothing it can do: `needsYear` (a movie searched
+    /// without a year) or `unavailable`.
     Q_PROPERTY(QVariantList results READ results NOTIFY resultsChanged)
+    /// The show whose seasons are listed; empty while none is open.
+    Q_PROPERTY(QString showTitle READ showTitle NOTIFY showChanged)
+    /// The season of the open show the results are for, from 1.
+    Q_PROPERTY(int season READ season NOTIFY showChanged)
     /// `id`, `title`, `state`, `stateLabel`, `progress` (0..1), `active`,
     /// `succeeded`, `message` for each job, newest first.
     Q_PROPERTY(QVariantList jobs READ jobs NOTIFY jobsChanged)
@@ -54,12 +69,19 @@ public:
     [[nodiscard]] QVariantList results() const;
     [[nodiscard]] QVariantList jobs() const;
     [[nodiscard]] QString message() const { return m_message; }
+    [[nodiscard]] QString showTitle() const { return m_show ? m_show->name : QString(); }
+    [[nodiscard]] int season() const { return m_show ? m_season : 0; }
 
     /// Searches the cloud library. A trailing year (`Heat 1995`) narrows a
     /// movie search, and a movie needs one to be requested.
     Q_INVOKABLE void search(const QString &text);
-    /// Requests the result at `index`.
+    /// Requests the result at `index`, or opens it when it is a show.
     Q_INVOKABLE void request(int index);
+    /// Moves the open show `delta` seasons on (or back, never below 1) and
+    /// lists that season once the steps pause.
+    Q_INVOKABLE void stepSeason(int delta);
+    /// Closes the open show: the show search's results come back.
+    Q_INVOKABLE void leaveShow();
     Q_INVOKABLE void cancel(const QString &jobId);
     Q_INVOKABLE void refreshJobs();
 
@@ -68,8 +90,8 @@ public:
     /// The Cloud screen is on screen: the queue is polled often.
     void setWatching(bool watching);
 
-    /// Poll intervals, shortened by tests.
-    void setIntervalsForTest(int watchingMs, int backgroundMs);
+    /// Poll intervals and the season steps' pause, shortened by tests.
+    void setIntervalsForTest(int watchingMs, int backgroundMs, int seasonPauseMs = 0);
 
 signals:
     void availableChanged();
@@ -78,11 +100,16 @@ signals:
     void resultsChanged();
     void jobsChanged();
     void messageChanged();
+    void showChanged();
     /// A job finished and its title is in `serverId`'s library now.
     void ingestFinished(QString serverId);
 
 private:
     void reconsider();
+    /// Sends `query` to `/api/v1/cloud/search`; its results replace the list.
+    void runSearch(const QUrlQuery &query, const QString &emptyMessage);
+    void searchSeason();
+    void closeShow();
     void schedulePoll();
     void setMessage(const QString &message);
     void applyJobs(const QVector<remote::CloudJob> &jobs);
@@ -101,6 +128,11 @@ private:
     // Counts searches, so an answer to an older one is dropped.
     quint64 m_searchSerial{0};
     QVector<remote::CloudResult> m_results;
+    std::optional<remote::CloudShow> m_show;
+    int m_season{1};
+    // The show search's results, shown again when the show is left.
+    QVector<remote::CloudResult> m_showResults;
+    QTimer m_seasonPause;
     QVector<remote::CloudJob> m_jobs;
     // Jobs seen while still running, so a finish is noticed once.
     QSet<QString> m_runningJobs;

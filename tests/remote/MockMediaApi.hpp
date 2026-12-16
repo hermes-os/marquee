@@ -20,8 +20,11 @@
 #include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUrlQuery>
 
+#include <functional>
 #include <memory>
+#include <optional>
 
 #include "server/HttpServer.hpp"
 
@@ -51,13 +54,23 @@ public:
     QJsonArray profiles;
     // Watch state per server profile id, keyed by title id.
     QHash<QString, QHash<QString, QJsonObject>> watch;
+    // Movie search results, as the server lists them.
     QJsonArray searchResults;
+    // Tape Machine's `kind=show` results: TMDb shows, none requestable.
+    QJsonArray shows;
+    // Season packs a `kind=tv` search finds, by name.
+    QStringList seasonPacks;
     QJsonArray jobs;
     QJsonObject storyMap{{QStringLiteral("segments"), QJsonArray()}};
     // A real video every stream route serves, with Range; a few bytes of
     // filler while empty.
     QString streamFile;
+    // Sidecar subtitles of every title: language and the file's own format.
+    QList<QPair<QString, QString>> subtitleTracks{{QStringLiteral("en"), QStringLiteral("srt")}};
     QList<Logged> log;
+    // Answers a request in place of the server when it returns a response:
+    // a cut body, a stall, a page that is not the contract.
+    std::function<std::optional<server::HttpResponse>(const server::HttpRequest &)> intercept;
 
     MockMediaApi()
         : m_http(std::make_unique<server::HttpServer>(
@@ -162,6 +175,21 @@ public:
         return object;
     }
 
+    /// A TMDb show as `kind=show` lists it on Tape Machine.
+    [[nodiscard]] static QJsonObject tmdbShow(const QString &name, qint64 tmdbId, int year)
+    {
+        return QJsonObject{{QStringLiteral("name"), name},
+                           {QStringLiteral("detail"), year > 0 ? QJsonValue(QString::number(year))
+                                                               : QJsonValue()},
+                           {QStringLiteral("provider"), QStringLiteral("tmdb")},
+                           {QStringLiteral("show"),
+                            QJsonObject{{QStringLiteral("tmdb_id"), tmdbId},
+                                        {QStringLiteral("name"), name},
+                                        {QStringLiteral("year"), year > 0 ? QJsonValue(year)
+                                                                          : QJsonValue()},
+                                        {QStringLiteral("seasons"), QJsonArray()}}}};
+    }
+
     [[nodiscard]] QList<Logged> requests(const QString &path) const
     {
         QList<Logged> matched;
@@ -199,6 +227,11 @@ private:
                              .authorization = request.header("authorization"),
                              .profile = request.header("x-marquee-profile"),
                              .body = request.body});
+        if (intercept) {
+            if (std::optional<server::HttpResponse> answer = intercept(request)) {
+                return std::move(*answer);
+            }
+        }
         const QString prefix = QStringLiteral("/api/v1/");
         if (!request.path.startsWith(prefix)) {
             return error(404, QStringLiteral("not_found"), QStringLiteral("Nothing here."));
@@ -278,19 +311,48 @@ private:
             return json(200, storyMap);
         }
         if (head == QLatin1String("subtitles") && parts.size() == 2) {
-            QJsonObject track{{QStringLiteral("language"), QStringLiteral("en")},
-                              {QStringLiteral("label"), QStringLiteral("English")},
-                              {QStringLiteral("format"), QStringLiteral("srt")}};
-            if (tapeMachine) {
-                track.insert(QStringLiteral("id"), QStringLiteral("en-1"));
-            } else {
-                track.insert(QStringLiteral("index"), 0);
+            QJsonArray list;
+            for (qsizetype index = 0; index < subtitleTracks.size(); ++index) {
+                const auto &[language, format] = subtitleTracks.at(index);
+                QJsonObject track{{QStringLiteral("language"), language},
+                                  {QStringLiteral("label"), language.toUpper()},
+                                  {QStringLiteral("format"), format}};
+                if (tapeMachine) {
+                    track.insert(QStringLiteral("id"), trackId(index));
+                    track.insert(QStringLiteral("forced"), false);
+                } else {
+                    track.insert(QStringLiteral("index"), static_cast<int>(index));
+                    track.insert(QStringLiteral("vtt"), QStringLiteral("%1.vtt").arg(index));
+                }
+                list.append(track);
             }
-            return json(200, QJsonObject{{QStringLiteral("subtitles"), QJsonArray{track}}});
+            return json(200, QJsonObject{{QStringLiteral("subtitles"), list}});
         }
         if (head == QLatin1String("subtitles") && parts.size() == 3) {
-            return server::HttpResponse::bytes(
-                200, "1\n00:00:00,000 --> 00:00:02,000\nHello\n", "application/x-subrip");
+            // As the servers do: Tape Machine converts either way; Marquee
+            // converts to WebVTT and serves `.srt` only for an SRT file.
+            const QString file = parts.at(2);
+            const qsizetype dot = file.lastIndexOf(QLatin1Char('.'));
+            const QString key = file.left(dot);
+            const QString wanted = dot > 0 ? file.mid(dot + 1) : QString();
+            qsizetype index = -1;
+            for (qsizetype candidate = 0; candidate < subtitleTracks.size(); ++candidate) {
+                if ((tapeMachine ? trackId(candidate) : QString::number(candidate)) == key) {
+                    index = candidate;
+                }
+            }
+            const bool served = index >= 0
+                && (wanted == QLatin1String("vtt")
+                    || (wanted == QLatin1String("srt")
+                        && (tapeMachine || subtitleTracks.at(index).second == QLatin1String("srt"))));
+            if (!served) {
+                return error(404, QStringLiteral("not_found"), QStringLiteral("No such subtitle."));
+            }
+            return wanted == QLatin1String("vtt")
+                ? server::HttpResponse::bytes(200, "WEBVTT\n\n00:00.000 --> 00:02.000\nHello\n",
+                                              "text/vtt")
+                : server::HttpResponse::bytes(200, "1\n00:00:00,000 --> 00:00:02,000\nHello\n",
+                                              "application/x-subrip");
         }
         if (head == QLatin1String("profiles") && parts.size() == 1) {
             return json(200, QJsonObject{{QStringLiteral("profiles"), profiles}});
@@ -337,16 +399,18 @@ private:
                              QStringLiteral("No cloud library here."));
             }
             if (parts.value(1) == QLatin1String("search")) {
-                return json(200, QJsonObject{{QStringLiteral("kind"),
-                                              request.query.queryItemValue(QStringLiteral("kind"))},
-                                             {QStringLiteral("results"), searchResults}});
+                return cloudSearch(request);
             }
             if (parts.value(1) == QLatin1String("requests")) {
                 const QJsonObject asked = QJsonDocument::fromJson(request.body).object();
                 const QJsonObject job{{QStringLiteral("id"),
                                        QStringLiteral("job-%1").arg(jobs.size() + 1)},
                                       {QStringLiteral("title"),
-                                       asked.value(QLatin1String("title")).toString()},
+                                       asked.contains(QLatin1String("show"))
+                                           ? QStringLiteral("%1 season %2")
+                                                 .arg(asked.value(QLatin1String("show")).toString())
+                                                 .arg(asked.value(QLatin1String("season")).toInt())
+                                           : asked.value(QLatin1String("title")).toString()},
                                       {QStringLiteral("state"), QStringLiteral("queued")},
                                       {QStringLiteral("active"), true},
                                       {QStringLiteral("progress"), 0.0}};
@@ -370,6 +434,63 @@ private:
             }
         }
         return error(404, QStringLiteral("not_found"), QStringLiteral("Nothing here."));
+    }
+
+    // `GET /api/v1/cloud/search` as tape-machined answers it: a movie search
+    // lists `searchResults`; a show search lists TMDb shows with no request;
+    // a tv search needs a season and lists season packs, each requestable
+    // only when the search named the show's TMDb id and year.
+    [[nodiscard]] server::HttpResponse cloudSearch(const server::HttpRequest &request) const
+    {
+        const QUrlQuery &query = request.query;
+        const QString kind = query.hasQueryItem(QStringLiteral("kind"))
+            ? query.queryItemValue(QStringLiteral("kind"))
+            : QStringLiteral("movie");
+        QJsonArray results;
+        if (kind == QLatin1String("movie")) {
+            results = searchResults;
+        } else if (kind == QLatin1String("show")) {
+            results = shows;
+        } else if (kind == QLatin1String("tv")) {
+            bool numeric = false;
+            const int season = query.queryItemValue(QStringLiteral("season")).toInt(&numeric);
+            if (!numeric) {
+                return error(400, QStringLiteral("bad_request"),
+                             QStringLiteral("A TV search needs a season"));
+            }
+            const QString show = query.queryItemValue(QStringLiteral("q"), QUrl::FullyDecoded);
+            bool hasYear = false;
+            const int year = query.queryItemValue(QStringLiteral("year")).toInt(&hasYear);
+            bool hasId = false;
+            const qint64 tmdbId = query.queryItemValue(QStringLiteral("tmdb_id")).toLongLong(&hasId);
+            for (const QString &pack : seasonPacks) {
+                QJsonObject result{{QStringLiteral("name"), pack},
+                                   {QStringLiteral("provider"), QStringLiteral("test")},
+                                   {QStringLiteral("size_bytes"), 8'000'000'000LL}};
+                if (hasYear && hasId) {
+                    result.insert(QStringLiteral("request"),
+                                  QJsonObject{{QStringLiteral("kind"), QStringLiteral("tv")},
+                                              {QStringLiteral("show"), show},
+                                              {QStringLiteral("year"), year},
+                                              {QStringLiteral("season"), season},
+                                              {QStringLiteral("tmdb_id"), tmdbId},
+                                              {QStringLiteral("magnet"),
+                                               QStringLiteral("magnet:?xt=urn:btih:%1").arg(season)},
+                                              {QStringLiteral("fallback_magnets"), QJsonArray()}});
+                }
+                results.append(result);
+            }
+        } else {
+            return error(400, QStringLiteral("bad_request"),
+                         QStringLiteral("kind is movie, show, tv or book"));
+        }
+        return json(200, QJsonObject{{QStringLiteral("kind"), kind},
+                                     {QStringLiteral("results"), results}});
+    }
+
+    [[nodiscard]] static QString trackId(qsizetype index)
+    {
+        return QStringLiteral("t%1").arg(index + 1);
     }
 
     [[nodiscard]] QString kind() const

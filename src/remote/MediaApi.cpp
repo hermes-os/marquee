@@ -62,10 +62,13 @@ namespace
 }
 }
 
-Capabilities parseCapabilities(const QJsonObject &object)
+std::optional<Capabilities> parseCapabilities(const QJsonObject &object)
 {
     Capabilities capabilities;
     capabilities.kind = firstText(object, {"kind", "server"});
+    if (capabilities.kind.isEmpty()) {
+        return std::nullopt;
+    }
     capabilities.name = text(object, "name");
     capabilities.version = text(object, "version");
     capabilities.hls = object.value(QLatin1String("hls")).toBool();
@@ -174,8 +177,11 @@ RemoteTitle parseTitle(const QJsonObject &object)
     return title;
 }
 
-RemoteCatalogPage parseCatalog(const QJsonObject &object)
+std::optional<RemoteCatalogPage> parseCatalog(const QJsonObject &object)
 {
+    if (!object.value(QLatin1String("titles")).isArray()) {
+        return std::nullopt;
+    }
     RemoteCatalogPage page;
     page.cursor = object.value(QLatin1String("cursor")).isString()
         ? object.value(QLatin1String("cursor")).toString()
@@ -284,9 +290,19 @@ QVector<Subtitle> parseSubtitles(const QJsonValue &value)
         if (!safe.match(key).hasMatch()) {
             continue;
         }
+        const QString format = text(entry, "format").toLower();
+        QString file;
+        if (format == QLatin1String("srt") || format == QLatin1String("vtt")) {
+            file = key + QLatin1Char('.') + format;
+        } else if (const QString vtt = text(entry, "vtt"); safe.match(vtt).hasMatch()) {
+            file = vtt;
+        } else {
+            file = key + QStringLiteral(".vtt");
+        }
         subtitles.push_back(Subtitle{.key = key,
                                      .language = text(entry, "language"),
-                                     .label = firstText(entry, {"label", "language"})});
+                                     .label = firstText(entry, {"label", "language"}),
+                                     .file = file});
     }
     return subtitles;
 }
@@ -320,9 +336,21 @@ QVector<CloudResult> parseCloudSearch(const QJsonObject &object)
             detail.push_back(overview);
         }
         result.detail = detail.join(QStringLiteral(" · "));
+        if (const QJsonObject show = entry.value(QLatin1String("show")).toObject();
+            number(show, "tmdb_id") > 0) {
+            result.kind = QStringLiteral("show");
+            result.show = CloudShow{.tmdbId = number(show, "tmdb_id"),
+                                    .name = firstText(show, {"name"}),
+                                    .year = static_cast<int>(number(show, "year"))};
+            if (result.show->name.isEmpty()) {
+                result.show->name = result.title;
+            }
+        }
         // Tape Machine hands back the exact request to send; Marquee's
         // contract names the title by id.
-        if (const QJsonValue request = entry.value(QLatin1String("request")); request.isObject()) {
+        if (result.show) {
+            // A show is opened, never requested whole.
+        } else if (const QJsonValue request = entry.value(QLatin1String("request")); request.isObject()) {
             result.request = request.toObject();
         } else if (const QString id = text(entry, "id"); !id.isEmpty()) {
             result.request = QJsonObject{{QStringLiteral("id"), id},

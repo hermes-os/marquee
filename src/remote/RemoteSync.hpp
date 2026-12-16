@@ -101,6 +101,11 @@ private:
     void fetchArtwork(const std::shared_ptr<Run> &run);
     void syncWatchState(const std::shared_ptr<Run> &run);
     void pushProfiles(const std::shared_ptr<Run> &run, bool everything);
+    /// Sends `entries` (oldest first) to one server profile, a batch per
+    /// request, then goes on with the next profile.
+    void pushEntries(const std::shared_ptr<Run> &run, const QString &localId,
+                     const QString &remoteId, const QUrl &stateUrl,
+                     QVector<remote::WatchEntry> entries, bool everything);
     void finish(const std::shared_ptr<Run> &run, bool reachable, int status, const QString &message);
     void push(const QString &serverId);
 

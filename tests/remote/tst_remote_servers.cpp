@@ -162,6 +162,27 @@ private slots:
         QVERIFY(m_servers->unreachableNames().contains(QStringLiteral("127.0.0.1")));
     }
 
+    // Something at the address answers 200, but not as a media server: a
+    // tunnel's sign-in page, another service. It is never "Connected".
+    void aStrayAnswerIsNotConnected()
+    {
+        MockMediaApi api;
+        api.intercept = [](const server::HttpRequest &) -> std::optional<server::HttpResponse> {
+            return server::HttpResponse::json(200, R"({"status":"ok"})");
+        };
+        QVERIFY(api.start());
+        const QString unpaired = m_servers->addServer(api.baseUrl());
+        QTRY_COMPARE(status(unpaired), QStringLiteral("error"));
+        m_servers->setToken(unpaired, QString::fromUtf8(api.token));
+        QTRY_COMPARE(status(unpaired), QStringLiteral("error"));
+        QVERIFY(m_servers->state(unpaired).statusText.contains(QStringLiteral("not as a media server")));
+        QVERIFY(!m_servers->reachable(unpaired));
+
+        api.intercept = nullptr;
+        m_servers->testConnection(unpaired);
+        QTRY_COMPARE(status(unpaired), QStringLiteral("online"));
+    }
+
     void switchesOffAndRemoves()
     {
         MockMediaApi api;
@@ -288,6 +309,97 @@ private slots:
         QTRY_COMPARE(cloud.jobs().first().toMap().value(QStringLiteral("state")).toString(),
                      QStringLiteral("cancelled"));
         QCOMPARE(finished.count(), 1);
+    }
+
+    // A show is requested a season at a time, as tape-machined fetches it:
+    // the show search lists TMDb shows; choosing one lists season 1's packs
+    // (a `kind=tv` search naming the show's TMDb id and year), the season
+    // steps from there, and a pack's request queues a tv job.
+    void showsAreRequestedASeasonAtATime()
+    {
+        MockMediaApi tape;
+        tape.tapeMachine = true;
+        tape.cloudLibrary = true;
+        QVERIFY(tape.start());
+        tape.shows = QJsonArray{MockMediaApi::tmdbShow(QStringLiteral("Gunsmoke"), 1851, 1955),
+                                MockMediaApi::tmdbShow(QStringLiteral("Gunsmoke Remake"), 9001, 0)};
+        tape.seasonPacks = QStringList{QStringLiteral("Gunsmoke S01 1080p"),
+                                       QStringLiteral("Gunsmoke S01 720p")};
+        CloudLibrary cloud(m_servers.get());
+        cloud.setIntervalsForTest(50, 100, 50);
+        const QString id = m_servers->addServer(tape.baseUrl());
+        m_servers->setToken(id, QString::fromUtf8(tape.token));
+        QTRY_VERIFY(cloud.available());
+
+        cloud.setSearchKind(QStringLiteral("show"));
+        cloud.search(QStringLiteral("Gunsmoke"));
+        QTRY_COMPARE(cloud.results().size(), 2);
+        QVERIFY(tape.requests(QStringLiteral("/api/v1/cloud/search")).constLast().query.contains(
+            QStringLiteral("kind=show")));
+        const QVariantMap show = cloud.results().first().toMap();
+        QCOMPARE(show.value(QStringLiteral("title")).toString(), QStringLiteral("Gunsmoke"));
+        QCOMPARE(show.value(QStringLiteral("action")).toString(), QStringLiteral("open"));
+        QVERIFY(cloud.showTitle().isEmpty());
+
+        // Choosing it lists its first season, requestable.
+        cloud.request(0);
+        QVERIFY(tape.requests(QStringLiteral("/api/v1/cloud/requests")).isEmpty());
+        QCOMPARE(cloud.showTitle(), QStringLiteral("Gunsmoke"));
+        QCOMPARE(cloud.season(), 1);
+        QTRY_COMPARE(cloud.results().size(), 2);
+        QUrlQuery asked(tape.requests(QStringLiteral("/api/v1/cloud/search")).constLast().query);
+        QCOMPARE(asked.queryItemValue(QStringLiteral("kind")), QStringLiteral("tv"));
+        QCOMPARE(asked.queryItemValue(QStringLiteral("q")), QStringLiteral("Gunsmoke"));
+        QCOMPARE(asked.queryItemValue(QStringLiteral("season")), QStringLiteral("1"));
+        QCOMPARE(asked.queryItemValue(QStringLiteral("tmdb_id")), QStringLiteral("1851"));
+        QCOMPARE(asked.queryItemValue(QStringLiteral("year")), QStringLiteral("1955"));
+        QCOMPARE(cloud.results().first().toMap().value(QStringLiteral("action")).toString(),
+                 QStringLiteral("request"));
+
+        // A run of steps lists only the season it ends on.
+        const qsizetype searchesBefore = tape.requests(QStringLiteral("/api/v1/cloud/search")).size();
+        cloud.stepSeason(1);
+        cloud.stepSeason(1);
+        QCOMPARE(cloud.season(), 3);
+        QVERIFY(cloud.results().isEmpty());
+        QTRY_COMPARE(cloud.results().size(), 2);
+        QCOMPARE(tape.requests(QStringLiteral("/api/v1/cloud/search")).size(), searchesBefore + 1);
+        asked = QUrlQuery(tape.requests(QStringLiteral("/api/v1/cloud/search")).constLast().query);
+        QCOMPARE(asked.queryItemValue(QStringLiteral("season")), QStringLiteral("3"));
+        cloud.stepSeason(-5);
+        QCOMPARE(cloud.season(), 1);
+        QTRY_COMPARE(cloud.results().size(), 2);
+
+        cloud.request(0);
+        QTRY_COMPARE(tape.requests(QStringLiteral("/api/v1/cloud/requests")).size(), 1);
+        const QJsonObject sent = QJsonDocument::fromJson(
+            tape.requests(QStringLiteral("/api/v1/cloud/requests")).first().body).object();
+        QCOMPARE(sent.value(QStringLiteral("kind")).toString(), QStringLiteral("tv"));
+        QCOMPARE(sent.value(QStringLiteral("show")).toString(), QStringLiteral("Gunsmoke"));
+        QCOMPARE(sent.value(QStringLiteral("season")).toInt(), 1);
+        QCOMPARE(sent.value(QStringLiteral("tmdb_id")).toInteger(), 1851);
+        QCOMPARE(sent.value(QStringLiteral("year")).toInt(), 1955);
+        QTRY_COMPARE(cloud.jobs().size(), 1);
+        QVERIFY(cloud.jobs().first().toMap().value(QStringLiteral("active")).toBool());
+
+        // Back to the shows, and a show TMDb gives no year: its packs are
+        // listed, and the server cannot request them, which the screen says.
+        cloud.leaveShow();
+        QVERIFY(cloud.showTitle().isEmpty());
+        QCOMPARE(cloud.results().size(), 2);
+        cloud.request(1);
+        QCOMPARE(cloud.showTitle(), QStringLiteral("Gunsmoke Remake"));
+        QTRY_COMPARE(cloud.results().size(), 2);
+        QCOMPARE(cloud.results().first().toMap().value(QStringLiteral("action")).toString(),
+                 QStringLiteral("unavailable"));
+        QVERIFY(cloud.message().contains(QStringLiteral("no year")));
+        cloud.request(0);
+        QTest::qWait(100);
+        QCOMPARE(tape.requests(QStringLiteral("/api/v1/cloud/requests")).size(), 1);
+
+        // A new search closes the show.
+        cloud.setSearchKind(QStringLiteral("movie"));
+        QVERIFY(cloud.showTitle().isEmpty());
     }
 };
 

@@ -25,6 +25,17 @@ namespace
     return kind.isEmpty() ? QStringLiteral("Media server") : kind;
 }
 
+/// A health answer names its server; a capabilities answer must read as
+/// one. Anything else at the address (a tunnel's sign-in page, another
+/// service) is not a media server, whatever its status.
+[[nodiscard]] bool answersAsMediaServer(const QJsonObject &answer, bool paired)
+{
+    if (paired) {
+        return remote::parseCapabilities(answer).has_value();
+    }
+    return !answer.value(QLatin1String("server")).toString().trimmed().isEmpty();
+}
+
 [[nodiscard]] QString onlineText(const RemoteServers::State &state)
 {
     QString text = QStringLiteral("Connected · %1").arg(kindLabel(state.kind));
@@ -272,6 +283,9 @@ void RemoteServers::testConnection(const QString &serverId)
             if (reply.networkError) {
                 next.status = QStringLiteral("unreachable");
                 next.statusText = reply.error;
+            } else if (reply.ok() && !answersAsMediaServer(reply.json(), paired)) {
+                next.status = QStringLiteral("error");
+                next.statusText = QStringLiteral("The address answers, but not as a media server.");
             } else if (!paired && reply.ok()) {
                 next.status = QStringLiteral("unpaired");
                 next.statusText = QStringLiteral("Answers. Pair it with a code or a token.");
@@ -283,7 +297,7 @@ void RemoteServers::testConnection(const QString &serverId)
                 next.status = QStringLiteral("error");
                 next.statusText = reply.error;
             } else {
-                const remote::Capabilities capabilities = remote::parseCapabilities(reply.json());
+                const remote::Capabilities capabilities = *remote::parseCapabilities(reply.json());
                 next.status = QStringLiteral("online");
                 next.kind = capabilities.kind;
                 next.cloudLibrary = capabilities.cloudLibrary;

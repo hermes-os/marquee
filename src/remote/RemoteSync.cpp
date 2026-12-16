@@ -26,6 +26,10 @@ constexpr qint64 kStoryMaxBytes = 4LL * 1024 * 1024;
 constexpr int kCatalogTimeoutFactor = 4;
 constexpr int kWatchStateBatch = 500;
 constexpr int kDefaultPushDelayMs = 15'000;
+// Something answered at the address, but not with the contract: a tunnel's
+// sign-in page, another service, a proxy's error page.
+const QString kNotAMediaServer =
+    QStringLiteral("The address answers, but not as a media server.");
 
 [[nodiscard]] QString safeName(const QString &value)
 {
@@ -167,7 +171,13 @@ void RemoteSync::step(const std::shared_ptr<Run> &run)
                          finish(run, !reply.networkError, reply.status, reply.error);
                          return;
                      }
-                     run->capabilities = remote::parseCapabilities(reply.json());
+                     const std::optional<remote::Capabilities> capabilities =
+                         remote::parseCapabilities(reply.json());
+                     if (!capabilities) {
+                         finish(run, false, 0, kNotAMediaServer);
+                         return;
+                     }
+                     run->capabilities = *capabilities;
                      fetchCatalog(run);
                  });
 }
@@ -203,7 +213,16 @@ void RemoteSync::fetchCatalog(const std::shared_ptr<Run> &run)
                          finish(run, !reply.networkError, reply.status, reply.error);
                          return;
                      }
-                     const RemoteCatalogPage page = remote::parseCatalog(reply.json());
+                     // Only a whole catalog changes rows: an answer that is
+                     // not one ends the sync and leaves every title and its
+                     // progress as they were.
+                     const std::optional<RemoteCatalogPage> parsed =
+                         remote::parseCatalog(reply.json());
+                     if (!parsed) {
+                         finish(run, false, 0, kNotAMediaServer);
+                         return;
+                     }
+                     const RemoteCatalogPage &page = *parsed;
                      try {
                          m_storeAccess().applyRemoteCatalog(run->endpoint.serverId, page);
                      } catch (const std::exception &error) {
@@ -364,7 +383,6 @@ void RemoteSync::pushProfiles(const std::shared_ptr<Run> &run, bool everything)
 
     const auto sendLocal = [this, run, localId, remoteId, serverId, stateUrl, everything] {
         QVector<remote::WatchEntry> entries;
-        QDateTime newest;
         try {
             const QHash<QString, QString> ids = m_storeAccess().remoteMediaIds(serverId);
             QHash<QString, QString> remoteFor;
@@ -383,48 +401,11 @@ void RemoteSync::pushProfiles(const std::shared_ptr<Run> &run, bool everything)
                                                      .durationMs = row.durationMs,
                                                      .watched = row.completed,
                                                      .updatedAt = row.updatedAt});
-                if (!newest.isValid() || row.updatedAt > newest) {
-                    newest = row.updatedAt;
-                }
             }
         } catch (const std::exception &error) {
             qCWarning(logRemote) << "watch state not read for sending:" << error.what();
         }
-        if (entries.isEmpty()) {
-            pushProfiles(run, everything);
-            return;
-        }
-        // One batch per request; the rest goes with the next push.
-        const QVector<remote::WatchEntry> batch = entries.mid(0, kWatchStateBatch);
-        if (entries.size() > kWatchStateBatch) {
-            newest = {};
-            for (const remote::WatchEntry &entry : batch) {
-                if (!newest.isValid() || entry.updatedAt > newest) {
-                    newest = entry.updatedAt;
-                }
-            }
-        }
-        remote::send(*m_network, this,
-                     remote::Request{.verb = "PUT",
-                                     .url = stateUrl,
-                                     .token = run->endpoint.token,
-                                     .body = QJsonDocument(remote::watchStateBody(batch))
-                                                 .toJson(QJsonDocument::Compact),
-                                     .profileId = remoteId,
-                                     .timeoutMs = m_timeoutMs},
-                     [this, run, localId, serverId, newest, everything](const remote::Reply &reply) {
-                         if (run->cancelled) {
-                             return;
-                         }
-                         if (reply.networkError) {
-                             finish(run, false, 0, reply.error);
-                             return;
-                         }
-                         if (reply.ok() && newest.isValid()) {
-                             m_pushedUntil[serverId][localId] = newest;
-                         }
-                         pushProfiles(run, everything);
-                     });
+        pushEntries(run, localId, remoteId, stateUrl, std::move(entries), everything);
     };
 
     if (!everything) {
@@ -472,6 +453,61 @@ void RemoteSync::pushProfiles(const std::shared_ptr<Run> &run, bool everything)
                          }
                      }
                      sendLocal();
+                 });
+}
+
+void RemoteSync::pushEntries(const std::shared_ptr<Run> &run, const QString &localId,
+                             const QString &remoteId, const QUrl &stateUrl,
+                             QVector<remote::WatchEntry> entries, bool everything)
+{
+    if (entries.isEmpty()) {
+        pushProfiles(run, everything);
+        return;
+    }
+    // Oldest first, so what was sent is always everything up to a time:
+    // that time is where the next push starts.
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const remote::WatchEntry &left, const remote::WatchEntry &right) {
+                         return left.updatedAt < right.updatedAt;
+                     });
+    const QVector<remote::WatchEntry> batch = entries.mid(0, kWatchStateBatch);
+    QVector<remote::WatchEntry> rest = entries.mid(kWatchStateBatch);
+    // A row left for the next batch at the same time as this batch's last
+    // keeps the mark where it was until that batch is through too.
+    const QDateTime sentUntil = rest.isEmpty() || rest.first().updatedAt > batch.last().updatedAt
+        ? batch.last().updatedAt
+        : QDateTime();
+    const QString serverId = run->endpoint.serverId;
+    remote::send(*m_network, this,
+                 remote::Request{.verb = "PUT",
+                                 .url = stateUrl,
+                                 .token = run->endpoint.token,
+                                 .body = QJsonDocument(remote::watchStateBody(batch))
+                                             .toJson(QJsonDocument::Compact),
+                                 .profileId = remoteId,
+                                 .timeoutMs = m_timeoutMs},
+                 [this, run, localId, remoteId, serverId, stateUrl, sentUntil, everything,
+                  rest = std::move(rest)](const remote::Reply &reply) mutable {
+                     if (run->cancelled) {
+                         return;
+                     }
+                     if (reply.networkError) {
+                         finish(run, false, 0, reply.error);
+                         return;
+                     }
+                     if (!reply.ok()) {
+                         // Refused: the rest would be too; the next push
+                         // tries again from the same mark.
+                         pushProfiles(run, everything);
+                         return;
+                     }
+                     if (sentUntil.isValid()) {
+                         QDateTime &mark = m_pushedUntil[serverId][localId];
+                         if (!mark.isValid() || sentUntil > mark) {
+                             mark = sentUntil;
+                         }
+                     }
+                     pushEntries(run, localId, remoteId, stateUrl, std::move(rest), everything);
                  });
 }
 

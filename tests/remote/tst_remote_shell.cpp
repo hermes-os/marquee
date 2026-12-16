@@ -13,6 +13,7 @@
 #include <QSGRendererInterface>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QUrlQuery>
 
 #include "app/AppPaths.hpp"
 #include "app/ApplicationController.hpp"
@@ -21,6 +22,7 @@
 #include "playback/MpvVideoItem.hpp"
 #include "playback/StreamAccess.hpp"
 #include "profiles/ProfileStore.hpp"
+#include "remote/CloudLibrary.hpp"
 #include "MockMediaApi.hpp"
 
 // The shipped shell with a media server beside its local folder: the
@@ -47,6 +49,22 @@ const QString kServerId = QStringLiteral("7d0c2a51-3e94-4b8e-a6f2-5c19b0e4d873")
     return file.open(QIODevice::WriteOnly) && file.write("media") == 5;
 }
 
+/// The item named `objectName` in `item`'s visual tree. A Repeater's rows
+/// are children of its parent item but not QObject children of anything,
+/// so `findChild` cannot see them.
+[[nodiscard]] QQuickItem *findIn(QQuickItem *item, const QString &objectName)
+{
+    if (item->objectName() == objectName) {
+        return item;
+    }
+    for (QQuickItem *child : item->childItems()) {
+        if (QQuickItem *found = findIn(child, objectName)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
 struct Shell
 {
     QTemporaryDir runtimeRoot;
@@ -65,7 +83,10 @@ struct Shell
 
     [[nodiscard]] QQuickItem *find(const char *objectName) const
     {
-        return window->findChild<QQuickItem *>(QString::fromLatin1(objectName));
+        if (auto *item = window->findChild<QQuickItem *>(QString::fromLatin1(objectName))) {
+            return item;
+        }
+        return findIn(window->contentItem(), QString::fromLatin1(objectName));
     }
 
     [[nodiscard]] bool hasTitle(const QString &mediaId) const
@@ -206,6 +227,9 @@ private slots:
                                             QStringLiteral("Beacon")),
                                 api.episode(QStringLiteral("e-2"), QStringLiteral("Lighthouse"), 1, 2,
                                             QStringLiteral("Keeper"))};
+        // An SRT and a WebVTT sidecar, as marquee-server lists them.
+        api.subtitleTracks = {{QStringLiteral("en"), QStringLiteral("srt")},
+                              {QStringLiteral("es"), QStringLiteral("vtt")}};
         Shell shell;
         QVERIFY(start(shell, api));
 
@@ -225,10 +249,14 @@ private slots:
         const std::optional<stream_access::Access> access = stream_access::lookup(stream);
         QVERIFY(access);
         QCOMPARE(access->authorization, "Bearer " + api.token);
-        // The subtitle list arrives without holding the player up.
-        QTRY_COMPARE(stream_access::lookup(stream)->subtitles.size(), 1);
-        QCOMPARE(stream_access::lookup(stream)->subtitles.first().url,
+        // The subtitle list arrives without holding the player up, and each
+        // track is asked for in a form the server delivers: marquee-server
+        // has no `.srt` of a WebVTT file.
+        QTRY_COMPARE(stream_access::lookup(stream)->subtitles.size(), 2);
+        QCOMPARE(stream_access::lookup(stream)->subtitles.at(0).url,
                  QUrl(api.baseUrl() + QStringLiteral("/api/v1/subtitles/m-1/0.srt")));
+        QCOMPARE(stream_access::lookup(stream)->subtitles.at(1).url,
+                 QUrl(api.baseUrl() + QStringLiteral("/api/v1/subtitles/m-1/1.vtt")));
         QCOMPARE(shell.controller->player()->title(), QStringLiteral("Harbor Lights"));
 
         // The next episode of a remote show follows in place.
@@ -338,6 +366,78 @@ private slots:
         QVERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
     }
 
+    // On the Cloud screen a show opens to its seasons by remote: Select on
+    // the show lists season 1's packs, Right steps the season, Select on a
+    // pack queues a tv job, and Back closes the show before it leaves.
+    void aShowOpensToItsSeasonsByRemote()
+    {
+        MockMediaApi api;
+        api.tapeMachine = true;
+        api.cloudLibrary = true;
+        api.shows = QJsonArray{MockMediaApi::tmdbShow(QStringLiteral("Gunsmoke"), 1851, 1955)};
+        api.seasonPacks = QStringList{QStringLiteral("Gunsmoke S01 1080p"),
+                                      QStringLiteral("Gunsmoke S01 720p")};
+        QVERIFY(api.start());
+        Shell shell;
+        QVERIFY(start(shell, api));
+        CloudLibrary *cloud = shell.controller->cloud();
+        QTRY_VERIFY_WITH_TIMEOUT(cloud->available(), 20'000);
+        cloud->setIntervalsForTest(50, 100, 50);
+        shell.controller->navigation()->openRoute(NavigationController::Route::Cloud);
+        QQuickItem *screen = nullptr;
+        QTRY_VERIFY((screen = shell.find("cloudScroller")) != nullptr);
+        screen = screen->parentItem();
+        // The sidebar holds the remote on arrival; Right hands it over.
+        QTest::keyClick(shell.window, Qt::Key_Right);
+        QTRY_VERIFY(screen->hasActiveFocus());
+
+        cloud->setSearchKind(QStringLiteral("show"));
+        cloud->search(QStringLiteral("Gunsmoke"));
+        QTRY_COMPARE(cloud->results().size(), 1);
+        for (int step = 0; step < 10 && screen->property("zone").toString() != QLatin1String("results");
+             ++step) {
+            QTest::keyClick(shell.window, Qt::Key_Down);
+        }
+        QCOMPARE(screen->property("zone").toString(), QStringLiteral("results"));
+        QTRY_VERIFY(shell.find("cloudResultAction") != nullptr
+                    && shell.find("cloudResultAction")->property("text").toString()
+                        == QStringLiteral("Seasons \u203A"));
+
+        QTest::keyClick(shell.window, Qt::Key_Return);
+        QCOMPARE(cloud->showTitle(), QStringLiteral("Gunsmoke"));
+        QCOMPARE(screen->property("zone").toString(), QStringLiteral("season"));
+        QTRY_COMPARE(cloud->results().size(), 2);
+        QVERIFY(shell.find("cloudSeason")->isVisible());
+        QCOMPARE(shell.find("cloudSeasonLabel")->property("text").toString(), QStringLiteral("Season 1"));
+        snapshot(shell, "cloud-show-seasons");
+
+        QTest::keyClick(shell.window, Qt::Key_Right);
+        QCOMPARE(cloud->season(), 2);
+        QTRY_COMPARE(cloud->results().size(), 2);
+        QCOMPARE(QUrlQuery(api.requests(QStringLiteral("/api/v1/cloud/search")).constLast().query)
+                     .queryItemValue(QStringLiteral("season")),
+                 QStringLiteral("2"));
+
+        QTest::keyClick(shell.window, Qt::Key_Down);
+        QCOMPARE(screen->property("zone").toString(), QStringLiteral("results"));
+        QTest::keyClick(shell.window, Qt::Key_Return);
+        QTRY_COMPARE(api.requests(QStringLiteral("/api/v1/cloud/requests")).size(), 1);
+        const QJsonObject sent = QJsonDocument::fromJson(
+            api.requests(QStringLiteral("/api/v1/cloud/requests")).first().body).object();
+        QCOMPARE(sent.value(QStringLiteral("kind")).toString(), QStringLiteral("tv"));
+        QCOMPARE(sent.value(QStringLiteral("season")).toInt(), 2);
+        QTRY_COMPARE(cloud->jobs().size(), 1);
+
+        // Back closes the show first, then leaves for the sidebar.
+        QTest::keyClick(shell.window, Qt::Key_Escape);
+        QVERIFY(cloud->showTitle().isEmpty());
+        QCOMPARE(cloud->results().size(), 1);
+        QCOMPARE(screen->property("zone").toString(), QStringLiteral("results"));
+        QVERIFY(screen->hasActiveFocus());
+        QTest::keyClick(shell.window, Qt::Key_Escape);
+        QTRY_VERIFY(!screen->hasActiveFocus());
+    }
+
     // The remote stays on the route it was on while the sidebar's list gains
     // and loses the Cloud Library row: the server going away and coming back
     // recomposes the list under the focus.
@@ -385,6 +485,8 @@ private slots:
         QVERIFY(writeClip(clip));
         MockMediaApi api;
         api.streamFile = clip;
+        api.subtitleTracks = {{QStringLiteral("en"), QStringLiteral("srt")},
+                              {QStringLiteral("es"), QStringLiteral("vtt")}};
         QVERIFY(api.start());
         api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998)};
         Shell shell;
@@ -412,9 +514,14 @@ private slots:
         // The server's subtitle is a track of the film, fetched the same way.
         QTRY_VERIFY_WITH_TIMEOUT(
             !api.requests(QStringLiteral("/api/v1/subtitles/m-1/0.srt")).isEmpty(), 10'000);
-        for (const MockMediaApi::Logged &request :
-             api.requests(QStringLiteral("/api/v1/subtitles/m-1/0.srt"))) {
-            QCOMPARE(request.authorization, "Bearer " + api.token);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !api.requests(QStringLiteral("/api/v1/subtitles/m-1/1.vtt")).isEmpty(), 10'000);
+        QVERIFY(api.requests(QStringLiteral("/api/v1/subtitles/m-1/1.srt")).isEmpty());
+        for (const QString &path : {QStringLiteral("/api/v1/subtitles/m-1/0.srt"),
+                                    QStringLiteral("/api/v1/subtitles/m-1/1.vtt")}) {
+            for (const MockMediaApi::Logged &request : api.requests(path)) {
+                QCOMPARE(request.authorization, "Bearer " + api.token);
+            }
         }
 
         shell.controller->navigation()->goBack();

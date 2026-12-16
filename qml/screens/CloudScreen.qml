@@ -6,10 +6,14 @@ import Marquee 3.0
 // ingest queue. C++ owns the requests, the queue and the catalog refresh
 // that follows a finished ingest (CloudLibrary); this screen draws them.
 //
-// One focus authority, this scope's key handler, walks four zones in
+// One focus authority, this scope's key handler, walks the zones in
 // reading order: the Movies/Shows choice, the query and its on-screen
-// keyboard, the results, and the queue. Letters typed on a keyboard go to
-// the query from anywhere on the screen.
+// keyboard, the season of an open show, the results, and the queue. Letters
+// typed on a keyboard go to the query from anywhere on the screen.
+//
+// A show opens rather than being requested: Select on a show lists its
+// first season's packs, Left and Right on the season step through seasons,
+// and Back closes the show again.
 FocusScope {
     id: root
     focus: true
@@ -20,7 +24,7 @@ FocusScope {
     property bool leanBack: appController.settings.leanBackMode
     property bool reduceMotion: appController.settings.reduceMotion
 
-    // "kind", "keyboard", "results" or "queue".
+    // "kind", "keyboard", "season", "results" or "queue".
     property string zone: "keyboard"
     property int kindIndex: root.cloud.searchKind === "show" ? 1 : 0
     property int keyboardRow: 1
@@ -33,6 +37,7 @@ FocusScope {
 
     readonly property var results: root.cloud.results
     readonly property var jobs: root.cloud.jobs
+    readonly property bool showOpen: root.cloud.showTitle.length > 0
     readonly property real outerPadding: Theme.outerPadding(root.leanBack)
 
     onActiveFocusChanged: {
@@ -45,6 +50,14 @@ FocusScope {
         if (root.query.trim().length > 0) {
             root.cloud.search(root.query)
             root.resultIndex = 0
+        }
+    }
+
+    function requestResult(index) {
+        const result = root.results[index]
+        root.cloud.request(index)
+        if (result !== undefined && result.action === "open") {
+            root.zone = "season"
         }
     }
 
@@ -72,7 +85,9 @@ FocusScope {
     }
 
     function leaveDown(fromZone) {
-        if (fromZone !== "results" && root.results.length > 0) {
+        if (fromZone === "keyboard" && root.showOpen) {
+            root.zone = "season"
+        } else if (fromZone !== "results" && root.results.length > 0) {
             root.zone = "results"
             root.resultIndex = Math.min(root.resultIndex, root.results.length - 1)
         } else if (root.jobs.length > 0) {
@@ -85,7 +100,12 @@ FocusScope {
         switch (event.key) {
         case Qt.Key_Escape:
         case Qt.Key_Back:
-            root.requestSidebarFocus()
+            if (root.showOpen) {
+                root.cloud.leaveShow()
+                root.zone = root.results.length > 0 ? "results" : "keyboard"
+            } else {
+                root.requestSidebarFocus()
+            }
             event.accepted = true
             return
         case Qt.Key_Backspace:
@@ -145,13 +165,34 @@ FocusScope {
                 event.accepted = true
                 return
             }
+        } else if (root.zone === "season") {
+            switch (event.key) {
+            case Qt.Key_Left:
+                root.cloud.stepSeason(-1)
+                event.accepted = true
+                return
+            case Qt.Key_Right:
+                root.cloud.stepSeason(1)
+                event.accepted = true
+                return
+            case Qt.Key_Up:
+                root.zone = "keyboard"
+                event.accepted = true
+                return
+            case Qt.Key_Down:
+            case Qt.Key_Return:
+            case Qt.Key_Enter:
+                root.leaveDown("season")
+                event.accepted = true
+                return
+            }
         } else if (root.zone === "results") {
             switch (event.key) {
             case Qt.Key_Up:
                 if (root.resultIndex > 0) {
                     root.resultIndex -= 1
                 } else {
-                    root.zone = "keyboard"
+                    root.zone = root.showOpen ? "season" : "keyboard"
                 }
                 event.accepted = true
                 return
@@ -169,7 +210,7 @@ FocusScope {
                 return
             case Qt.Key_Return:
             case Qt.Key_Enter:
-                root.cloud.request(root.resultIndex)
+                root.requestResult(root.resultIndex)
                 event.accepted = true
                 return
             }
@@ -183,7 +224,7 @@ FocusScope {
                     root.zone = "results"
                     root.resultIndex = root.results.length - 1
                 } else {
-                    root.zone = "keyboard"
+                    root.zone = root.showOpen ? "season" : "keyboard"
                 }
                 event.accepted = true
                 return
@@ -232,6 +273,13 @@ FocusScope {
     onResultsChanged: {
         root.resultIndex = Math.max(0, Math.min(root.resultIndex, root.results.length - 1))
         if (root.zone === "results" && root.results.length === 0) {
+            root.zone = root.showOpen ? "season" : "keyboard"
+        }
+    }
+    onShowOpenChanged: {
+        if (root.showOpen) {
+            root.resultIndex = 0
+        } else if (root.zone === "season") {
             root.zone = "keyboard"
         }
     }
@@ -379,6 +427,65 @@ FocusScope {
                 wrapMode: Text.WordWrap
             }
 
+            Row {
+                id: seasonRow
+                objectName: "cloudSeason"
+                visible: root.showOpen
+                spacing: 14
+
+                readonly property bool focused: root.activeFocus && root.zone === "season"
+
+                Rectangle {
+                    objectName: "cloudSeasonPicker"
+                    width: seasonLabel.width + 64
+                    height: seasonLabel.height + 16
+                    radius: height / 2
+                    color: Qt.rgba(Theme.accentPrimary.r, Theme.accentPrimary.g, Theme.accentPrimary.b, 0.30)
+                    border.width: seasonRow.focused ? 2 : 0
+                    border.color: Theme.structuralFocus
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "\u2039"
+                        color: root.cloud.season > 1 ? Theme.textPrimary : Theme.textTertiary
+                        font.pixelSize: Theme.scaled(16, 22, root.leanBack)
+                        font.weight: Font.Bold
+                        TapHandler { onTapped: root.cloud.stepSeason(-1) }
+                    }
+
+                    Text {
+                        id: seasonLabel
+                        objectName: "cloudSeasonLabel"
+                        anchors.centerIn: parent
+                        text: qsTr("Season %1").arg(root.cloud.season)
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.scaled(13, 19, root.leanBack)
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "\u203A"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.scaled(16, 22, root.leanBack)
+                        font.weight: Font.Bold
+                        TapHandler { onTapped: root.cloud.stepSeason(1) }
+                    }
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("%1 · Back for all shows").arg(root.cloud.showTitle)
+                    color: Theme.textSecondary
+                    font.pixelSize: Theme.scaled(13, 18, root.leanBack)
+                    font.weight: Font.Medium
+                }
+            }
+
             Column {
                 objectName: "cloudResults"
                 width: page.width
@@ -446,13 +553,22 @@ FocusScope {
                             anchors.right: parent.right
                             anchors.rightMargin: 16
                             anchors.verticalCenter: parent.verticalCenter
-                            text: resultRow.modelData.requestable ? qsTr("Request") : qsTr("Needs a year")
-                            color: resultRow.modelData.requestable ? Theme.accentBright : Theme.textTertiary
+                            objectName: "cloudResultAction"
+                            text: {
+                                switch (resultRow.modelData.action) {
+                                case "request": return qsTr("Request")
+                                case "open": return qsTr("Seasons \u203A")
+                                case "needsYear": return qsTr("Needs a year")
+                                default: return qsTr("Unavailable")
+                                }
+                            }
+                            color: resultRow.modelData.action === "request" || resultRow.modelData.action === "open"
+                                ? Theme.accentBright : Theme.textTertiary
                             font.pixelSize: Theme.scaled(12, 17, root.leanBack)
                             font.weight: Font.DemiBold
                         }
 
-                        TapHandler { onTapped: root.cloud.request(resultRow.index) }
+                        TapHandler { onTapped: root.requestResult(resultRow.index) }
                     }
                 }
             }

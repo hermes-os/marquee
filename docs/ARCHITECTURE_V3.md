@@ -271,15 +271,21 @@ Focus-chrome facts established by the poster-card work, covered by
   from the cursor), artwork and story maps into the cache, then watch state
   both ways merged by `updated_at`, and later progress pushed after a short
   delay. A failed request or an unreadable library on the server removes
-  nothing. Content policy takes the stricter of the server's maturity and the
+  nothing, and neither does an answer that is not the contract: a reply whose
+  transfer was cut or stalled is a network error whatever its status, and a
+  catalog without a `titles` array (or capabilities naming no server) ends the
+  sync as failed. Progress goes out oldest first in batches, all in one run. Content policy takes the stricter of the server's maturity and the
   local classification. Playback hands libmpv the plain stream URL; the
   `Authorization` header is an option set on the handle for that load
   (`stream_access`, one grant at a time, never in QML, a URL or a log), and the
   server's subtitles are added with asynchronous `sub-add` because libmpv
-  downloads inside the command. `RemoteServers` is Settings' list (add, pair
+  downloads inside the command, each in a form its server delivers (its own SRT
+  or WebVTT, else the WebVTT conversion). `RemoteServers` is Settings' list (add, pair
   with a code or a token, test, switch off, remove); `CloudLibrary` is the
   Cloud Library route, offered only for a connected, unrestricted server that
-  reports `cloud_library` and a profile that is not Kids.
+  reports `cloud_library` and a profile that is not Kids. A show is opened, not
+  requested: its packs are listed a season at a time with a `kind=tv` search
+  naming its TMDb id and year, as Tape Machine fetches them.
 - One codebase builds on Linux, macOS and Windows. libmpv is found through
   `cmake/Mpv.cmake` (pkg-config, or `MPV_ROOT` for an unpacked archive), the
   scene graph is OpenGL everywhere because libmpv renders into Qt Quick's GL

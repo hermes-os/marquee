@@ -1187,9 +1187,9 @@ void ApplicationController::playRemote(const MediaItem &item, bool fromStart)
                      for (const remote::Subtitle &listed :
                           remote::parseSubtitles(QJsonValue(reply.json()))) {
                          subtitles.push_back(stream_access::Subtitle{
-                             .url = remote::apiUrl(base, QStringLiteral("subtitles/%1/%2.srt")
+                             .url = remote::apiUrl(base, QStringLiteral("subtitles/%1/%2")
                                                              .arg(remote::segment(remoteId),
-                                                                  listed.key)),
+                                                                  listed.file)),
                              .title = listed.label,
                              .language = listed.language});
                      }

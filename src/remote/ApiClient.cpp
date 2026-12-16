@@ -99,13 +99,24 @@ void send(QNetworkAccessManager &network, QObject *context, const Request &reque
                          if (reply->isOpen()) {
                              result.body = reply->readAll();
                          }
+                         // Headers can arrive and the body not: the
+                         // connection cut, or the deadline aborted a stalled
+                         // transfer. The status then describes an answer that
+                         // never arrived whole, so the reply is a network
+                         // error like no answer at all, and its partial body
+                         // is never read as the server's.
+                         const bool success = result.status >= 200 && result.status < 300;
+                         const bool transferFailed = *timedOut
+                             || (success && reply->error() != QNetworkReply::NoError);
                          if (*oversize || result.body.size() > maxBytes) {
                              result.body.clear();
                              result.networkError = true;
                              result.status = 0;
                              result.error = QStringLiteral("The server's answer was too large.");
-                         } else if (result.status == 0) {
+                         } else if (result.status == 0 || transferFailed) {
+                             result.body.clear();
                              result.networkError = true;
+                             result.status = 0;
                              result.error = networkErrorText(reply->error(), *timedOut);
                          } else if (result.status < 200 || result.status >= 300) {
                              result.error = errorMessage(result.body, result.status);

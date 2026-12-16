@@ -34,12 +34,18 @@ struct Capabilities
     bool restricted{false};
 };
 
-[[nodiscard]] Capabilities parseCapabilities(const QJsonObject &object);
+/// Empty unless `object` names the server (`server` or `kind`): a page that
+/// merely answers 200, a tunnel's login page or another service's
+/// `{"status": "ok"}`, is not a media server.
+[[nodiscard]] std::optional<Capabilities> parseCapabilities(const QJsonObject &object);
 
 /// One title of a catalog answer; an id-less entry comes back with an empty
 /// `remoteId`.
 [[nodiscard]] RemoteTitle parseTitle(const QJsonObject &object);
-[[nodiscard]] RemoteCatalogPage parseCatalog(const QJsonObject &object);
+/// Empty unless `object` carries a `titles` array. Anything else (an empty or
+/// cut body, an error page, another service's JSON) is not a catalog, and
+/// read as one it would say "the whole catalog, and it is empty".
+[[nodiscard]] std::optional<RemoteCatalogPage> parseCatalog(const QJsonObject &object);
 
 /// `kids`, `family`, `teen`, `adult` (or a number 0..3) to 0..3; -1 when
 /// neither names a level.
@@ -78,15 +84,31 @@ struct WatchEntry
 /// One sidecar subtitle of a title.
 struct Subtitle
 {
-    /// What the file is fetched by: `/api/v1/subtitles/{id}/{key}.srt`.
+    /// What the server names the track by: Tape Machine's `id`, Marquee's
+    /// `index`.
     QString key;
     QString language;
     QString label;
+    /// The file to fetch, `/api/v1/subtitles/{id}/{file}`: the track in its
+    /// own format when that is SRT or WebVTT (both servers deliver that),
+    /// else the WebVTT conversion the server offers. Marquee's server
+    /// serves `.srt` only for an SRT file.
+    QString file;
 };
 
 /// Reads a subtitle list: the object `GET /api/v1/subtitles/{id}` answers,
 /// or the array a catalog entry carries inline.
 [[nodiscard]] QVector<Subtitle> parseSubtitles(const QJsonValue &value);
+
+/// A show a cloud `kind=show` search found. It is not requested itself:
+/// its packs are found per season with a `kind=tv` search naming it.
+struct CloudShow
+{
+    qint64 tmdbId{0};
+    QString name;
+    /// 0 when TMDb has none; Tape Machine then cannot request its packs.
+    int year{0};
+};
 
 /// One result of a cloud search.
 struct CloudResult
@@ -97,6 +119,8 @@ struct CloudResult
     QString kind;
     /// What `POST /api/v1/cloud/requests` takes to grab it.
     QJsonObject request;
+    /// Set for a show of a `kind=show` search.
+    std::optional<CloudShow> show;
 };
 
 [[nodiscard]] QVector<CloudResult> parseCloudSearch(const QJsonObject &object);

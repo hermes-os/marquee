@@ -1,5 +1,6 @@
 #include <QtTest>
 
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -248,14 +249,15 @@ private slots:
         QCOMPARE(entries.size(), 1);
         QCOMPARE(entries.first().remoteId, QStringLiteral("m-1"));
 
-        const remote::Capabilities restricted = remote::parseCapabilities(QJsonObject{
+        const std::optional<remote::Capabilities> restricted = remote::parseCapabilities(QJsonObject{
             {QStringLiteral("server"), QStringLiteral("tape-machine")},
             {QStringLiteral("cloud_library"), true},
             {QStringLiteral("scope"), QJsonObject{{QStringLiteral("restricted"), true},
                                                   {QStringLiteral("cloud"), false}}}});
-        QCOMPARE(restricted.kind, QStringLiteral("tape-machine"));
-        QVERIFY(restricted.cloudLibrary);
-        QVERIFY(restricted.restricted);
+        QVERIFY(restricted);
+        QCOMPARE(restricted->kind, QStringLiteral("tape-machine"));
+        QVERIFY(restricted->cloudLibrary);
+        QVERIFY(restricted->restricted);
 
         QCOMPARE(remote::errorMessage(R"({"error":{"code":"x","message":"Tape says no"}})", 400),
                  QStringLiteral("Tape says no"));
@@ -269,6 +271,63 @@ private slots:
             {QStringLiteral("progress"), 100}});
         QVERIFY(done.succeeded);
         QCOMPARE(done.progress, 1.0);
+    }
+
+    // Only an answer that reads as the contract counts: a page that merely
+    // answers 200 is neither a server's capabilities nor its catalog.
+    void refusesWhatIsNotTheContract()
+    {
+        QVERIFY(!remote::parseCapabilities(QJsonObject{}));
+        QVERIFY(!remote::parseCapabilities(QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")}}));
+        QVERIFY(remote::parseCapabilities(
+            QJsonObject{{QStringLiteral("server"), QStringLiteral("marquee-server")}}));
+
+        QVERIFY(!remote::parseCatalog(QJsonObject{}));
+        QVERIFY(!remote::parseCatalog(QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")}}));
+        QVERIFY(!remote::parseCatalog(QJsonObject{{QStringLiteral("full"), true},
+                                                  {QStringLiteral("titles"), QStringLiteral("none")}}));
+        const std::optional<RemoteCatalogPage> empty = remote::parseCatalog(
+            QJsonObject{{QStringLiteral("full"), true}, {QStringLiteral("titles"), QJsonArray()}});
+        QVERIFY(empty);
+        QVERIFY(empty->full);
+        QVERIFY(empty->titles.isEmpty());
+    }
+
+    // Each track is fetched in a form its server delivers: its own format
+    // when that is SRT or WebVTT, else the WebVTT conversion. Marquee's
+    // server serves `.srt` only for an SRT file.
+    void subtitlesAreFetchedInAFormTheServerDelivers()
+    {
+        const QVector<remote::Subtitle> marquee = remote::parseSubtitles(QJsonObject{
+            {QStringLiteral("subtitles"),
+             QJsonArray{QJsonObject{{QStringLiteral("index"), 0},
+                                    {QStringLiteral("language"), QStringLiteral("en")},
+                                    {QStringLiteral("format"), QStringLiteral("srt")},
+                                    {QStringLiteral("vtt"), QStringLiteral("0.vtt")}},
+                        QJsonObject{{QStringLiteral("index"), 1},
+                                    {QStringLiteral("language"), QStringLiteral("es")},
+                                    {QStringLiteral("format"), QStringLiteral("vtt")},
+                                    {QStringLiteral("vtt"), QStringLiteral("1.vtt")}},
+                        QJsonObject{{QStringLiteral("index"), 2},
+                                    {QStringLiteral("language"), QStringLiteral("fr")},
+                                    {QStringLiteral("format"), QStringLiteral("ass")},
+                                    {QStringLiteral("vtt"), QStringLiteral("2.vtt")}}}}});
+        QCOMPARE(marquee.size(), 3);
+        QCOMPARE(marquee.at(0).file, QStringLiteral("0.srt"));
+        QCOMPARE(marquee.at(1).file, QStringLiteral("1.vtt"));
+        QCOMPARE(marquee.at(2).file, QStringLiteral("2.vtt"));
+
+        const QVector<remote::Subtitle> tape = remote::parseSubtitles(QJsonObject{
+            {QStringLiteral("subtitles"),
+             QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("en-1")},
+                                    {QStringLiteral("label"), QStringLiteral("English")},
+                                    {QStringLiteral("format"), QStringLiteral("srt")}},
+                        QJsonObject{{QStringLiteral("id"), QStringLiteral("de-2")},
+                                    {QStringLiteral("label"), QStringLiteral("Deutsch")},
+                                    {QStringLiteral("format"), QStringLiteral("vtt")}}}}});
+        QCOMPARE(tape.size(), 2);
+        QCOMPARE(tape.at(0).file, QStringLiteral("en-1.srt"));
+        QCOMPARE(tape.at(1).file, QStringLiteral("de-2.vtt"));
     }
 
     void normalizesAddresses()
@@ -408,6 +467,106 @@ private slots:
         QCOMPARE(item(QStringLiteral("m-1"))->resumePositionMs, 900'000);
     }
 
+    // A catalog answer that does not arrive whole, or is not a catalog,
+    // changes no row: the server's titles and their progress stay, and the
+    // sync ends as failed, not as connected.
+    void aCatalogThatDoesNotArriveWholeChangesNothing_data()
+    {
+        QTest::addColumn<QString>("fault");
+        QTest::addColumn<bool>("everyRoute");
+        QTest::newRow("cut") << QStringLiteral("cut") << false;
+        QTest::newRow("cut at once") << QStringLiteral("cut at once") << false;
+        QTest::newRow("stalled") << QStringLiteral("stalled") << false;
+        QTest::newRow("html page") << QStringLiteral("html") << false;
+        QTest::newRow("status ok") << QStringLiteral("status") << false;
+        QTest::newRow("empty body") << QStringLiteral("empty") << false;
+        QTest::newRow("every route status ok") << QStringLiteral("status") << true;
+        QTest::newRow("every route html page") << QStringLiteral("html") << true;
+    }
+
+    void aCatalogThatDoesNotArriveWholeChangesNothing()
+    {
+        QFETCH(QString, fault);
+        QFETCH(bool, everyRoute);
+        MockMediaApi api;
+        QVERIFY(api.start());
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("One"), 2001),
+                                api.movie(QStringLiteral("m-2"), QStringLiteral("Two"), 2002)};
+        QVERIFY(syncOnce(endpoint(api)).value(QStringLiteral("reachable")).toBool());
+        const QString one = remoteMediaId(kServer, QStringLiteral("m-1"));
+        m_store->recordWatchProgress(m_profileId, one, 900'000, 5'400'000, false);
+        QCOMPARE(projection().size(), 2);
+
+        // The first bytes of the real answer.
+        const QByteArray whole = QJsonDocument(QJsonObject{{QStringLiteral("cursor"), QStringLiteral("2")},
+                                                           {QStringLiteral("full"), true},
+                                                           {QStringLiteral("titles"), api.titles}})
+                                     .toJson(QJsonDocument::Compact);
+        const QByteArray start = whole.left(100);
+        api.intercept = [&](const server::HttpRequest &request) -> std::optional<server::HttpResponse> {
+            if (!everyRoute && request.path != QLatin1String("/api/v1/catalog")) {
+                return std::nullopt;
+            }
+            if (fault == QLatin1String("cut")) {
+                // 50000 bytes promised, 100 sent, and the connection closes
+                // once the client has read the headers.
+                QTimer::singleShot(300, [&api] { api.stop(); });
+                server::HttpResponse response = server::HttpResponse::json(200, start);
+                response.setHeader("Content-Length", "50000");
+                return response;
+            }
+            if (fault == QLatin1String("cut at once")) {
+                // 50000 bytes promised, 100 sent, then the connection closes.
+                auto buffer = std::make_shared<QBuffer>();
+                buffer->setData(start);
+                buffer->open(QIODevice::ReadOnly);
+                server::HttpResponse response;
+                response.status = 200;
+                response.setHeader("Content-Type", "application/json");
+                response.file = buffer;
+                response.length = 50'000;
+                return response;
+            }
+            if (fault == QLatin1String("stalled")) {
+                // 50000 bytes promised, 100 sent, then nothing.
+                server::HttpResponse response = server::HttpResponse::json(200, start);
+                response.setHeader("Content-Length", "50000");
+                return response;
+            }
+            if (fault == QLatin1String("html")) {
+                return server::HttpResponse::bytes(
+                    200, "<!doctype html><title>Sign in</title><p>Sign in to continue.</p>",
+                    "text/html");
+            }
+            if (fault == QLatin1String("status")) {
+                return server::HttpResponse::json(200, R"({"status":"ok"})");
+            }
+            return server::HttpResponse::bytes(200, QByteArray(), "application/json");
+        };
+
+        m_sync->setTimeoutsForTest(500, 50);
+        const quint16 port = api.port();
+        const QVariantMap result = syncOnce(endpoint(api));
+        QVERIFY(!result.isEmpty());
+        QVERIFY2(!result.value(QStringLiteral("reachable")).toBool(),
+                 qPrintable(result.value(QStringLiteral("message")).toString()));
+        QCOMPARE(result.value(QStringLiteral("status")).toInt(), 0);
+        QVERIFY(!result.value(QStringLiteral("message")).toString().isEmpty());
+        QCOMPARE(projection().size(), 2);
+        QVERIFY(item(QStringLiteral("m-2")));
+        QCOMPARE(item(QStringLiteral("m-1"))->resumePositionMs, 900'000);
+
+        // Whole again, it syncs as before.
+        api.intercept = nullptr;
+        if (fault == QLatin1String("cut")) {
+            QVERIFY(api.start(port));
+        }
+        m_sync->setTimeoutsForTest(2'000, 50);
+        QVERIFY(syncOnce(endpoint(api)).value(QStringLiteral("reachable")).toBool());
+        QCOMPARE(projection().size(), 2);
+        QCOMPARE(item(QStringLiteral("m-1"))->resumePositionMs, 900'000);
+    }
+
     void refusedTokenReportsUnpaired()
     {
         MockMediaApi api;
@@ -474,6 +633,62 @@ private slots:
         QVERIFY(syncOnce(endpoint(api)).value(QStringLiteral("reachable")).toBool());
         QCOMPARE(api.watch[QStringLiteral("srv-main")].size(), before);
         QCOMPARE(item(QStringLiteral("m-1"))->resumePositionMs, 3'000'000);
+    }
+
+    // Progress on more titles than one request carries goes out in batches,
+    // oldest first, all in the same sync; none is skipped, and a later push
+    // sends only what changed after.
+    void everyProgressRowReachesTheServer()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        constexpr int kTitles = 1'203;
+        QJsonArray titles;
+        for (int index = 0; index < kTitles; ++index) {
+            QJsonObject movie = api.movie(QStringLiteral("m-%1").arg(index),
+                                          QStringLiteral("Film %1").arg(index), 1990);
+            movie.insert(QStringLiteral("artwork"), QJsonObject());
+            titles.append(movie);
+        }
+        api.titles = titles;
+        QVERIFY(syncOnce(endpoint(api)).value(QStringLiteral("reachable")).toBool());
+        // Recorded newest-first by id, so id order and time order disagree.
+        const QDateTime base = QDateTime::fromString(QStringLiteral("2026-12-01T10:00:00.000Z"),
+                                                     Qt::ISODateWithMs);
+        for (int index = 0; index < kTitles; ++index) {
+            QVERIFY(m_store->mergeWatchProgress(
+                m_profileId,
+                CatalogStore::WatchProgressRow{
+                    .mediaId = remoteMediaId(kServer, QStringLiteral("m-%1").arg(index)),
+                    .positionMs = 600'000 + index,
+                    .durationMs = 5'400'000,
+                    .completed = false,
+                    .updatedAt = base.addSecs(kTitles - index)}));
+        }
+        QVERIFY(syncOnce(endpoint(api)).value(QStringLiteral("reachable")).toBool());
+        QCOMPARE(api.watch[QStringLiteral("srv-main")].size(), kTitles);
+        int puts = 0;
+        for (const MockMediaApi::Logged &request :
+             api.requests(QStringLiteral("/api/v1/profiles/srv-main/watch-state"))) {
+            puts += request.method == "PUT" ? 1 : 0;
+        }
+        QCOMPARE(puts, 3);
+
+        // One more recording: the push between syncs sends it alone.
+        m_store->recordWatchProgress(m_profileId, remoteMediaId(kServer, QStringLiteral("m-7")),
+                                     2'000'000, 5'400'000, false);
+        const qsizetype before = api.log.size();
+        m_sync->schedulePush(kServer);
+        QTRY_COMPARE_WITH_TIMEOUT(api.watch[QStringLiteral("srv-main")]
+                                      .value(QStringLiteral("m-7"))
+                                      .value(QStringLiteral("position_ms"))
+                                      .toInteger(),
+                                  2'000'000, 10'000);
+        const QJsonArray sent = QJsonDocument::fromJson(api.log.at(before).body)
+                                    .object()
+                                    .value(QStringLiteral("entries"))
+                                    .toArray();
+        QCOMPARE(sent.size(), 1);
     }
 
     // A Kids profile sees a remote title only when both the server and the

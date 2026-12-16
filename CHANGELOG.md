@@ -14,17 +14,21 @@ intermediate version bump.
   Bandersnatch's story map come over `/api/v1`, are kept in the catalog
   (migration 9, which adds tables and changes no stored row) and show on Home,
   Movies, TV Shows, Search and Play Something like local ones; they play by
-  streaming, and watch progress goes both ways, merged by time. A server that
-  stops answering never freezes the app or empties the library: its titles
-  stay listed, Home says which server is unreachable, a title asked to play
+  streaming, with each sidecar subtitle fetched in a form its server delivers
+  (SRT or WebVTT), and watch progress goes both ways, merged by time. A server
+  that stops answering, or answers with something that is not its catalog (a
+  transfer cut off or stalled half way, a tunnel's sign-in page), never
+  freezes the app or empties the library: its titles stay listed, Home says which server is unreachable, a title asked to play
   says so at once, and progress made meanwhile is sent when it answers. A Kids
   profile sees a server's title only when both the server and this machine
   allow it. The device token is kept in `server-tokens.json`, readable by its
   owner alone, and sent only in a request header, never in a URL, the catalog
   or a log.
 - With a Tape Machine that offers its cloud library, grown-up profiles get a
-  Cloud Library route: search by title (and year), request a result with one
-  press, and follow the download queue live; the library refreshes when a
+  Cloud Library route: search movies by title (and year) and request a result
+  with one press, or open a show and request it a season at a time (Left and
+  Right step the season, Back returns to the shows), and follow the download
+  queue live; the library refreshes when a
   download is added. Kids profiles and setups without such a server never
   see it.
 - Marquee builds and packages on Linux (x86_64 and ARM64), macOS and Windows:
