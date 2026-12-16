@@ -6,6 +6,13 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- Marquee builds and packages on Linux (x86_64 and ARM64), macOS and Windows:
+  libmpv is found on each system (`cmake/Mpv.cmake`), the app installs with a
+  desktop entry, icon and AppStream file on Linux, and CPack makes a
+  `.tar.gz`, an Arch package (`scripts/package-arch.sh`), a macOS `.dmg` of
+  `Marquee.app` and a Windows installer and `.zip` with Qt and libmpv inside.
+  `.github/workflows/v3-desktop.yml` builds, tests and packs on all four.
+
 - `marquee-server` serves the library to phones, tablets and TVs over the
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full
   or Kids devices, a catalog with no filesystem paths and a delta cursor,

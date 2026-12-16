@@ -253,6 +253,14 @@ Focus-chrome facts established by the poster-card work, covered by
   (`QSaveFile`); a corrupt file loses only story places. QML
   (`StoryChoiceOverlay.qml`) shows the session's choice and timer and sends
   keys and clicks back to it; it decides nothing.
+- One codebase builds on Linux, macOS and Windows. libmpv is found through
+  `cmake/Mpv.cmake` (pkg-config, or `MPV_ROOT` for an unpacked archive), the
+  scene graph is OpenGL everywhere because libmpv renders into Qt Quick's GL
+  context (a 4.1 core profile on macOS), and `cmake/Packaging.cmake` installs
+  and packs the app per system (a `.tar.gz`, an Arch package from
+  `packaging/arch/PKGBUILD`, a `.dmg` of `Marquee.app`, an NSIS installer and a
+  `.zip` on Windows) with Qt's deploy script for the bundled systems.
+  `.github/workflows/v3-desktop.yml` builds, tests and packs on all of them.
 
 ## Parity oracle
 

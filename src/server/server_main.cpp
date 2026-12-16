@@ -1,7 +1,12 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+
+#include <QtGlobal>
+
+#ifdef Q_OS_UNIX
 #include <unistd.h>
+#endif
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -17,6 +22,7 @@
 
 namespace
 {
+#ifdef Q_OS_UNIX
 int gSignalPipe[2]{-1, -1};
 
 void onSignal(int)
@@ -25,6 +31,15 @@ void onSignal(int)
     // write() is async-signal-safe; the event loop does the rest.
     [[maybe_unused]] const auto written = ::write(gSignalPipe[1], &byte, 1);
 }
+#else
+// Windows runs a console control handler on a thread of its own, where
+// queueing a call into the event loop is safe.
+void onSignal(int)
+{
+    QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit,
+                              Qt::QueuedConnection);
+}
+#endif
 
 void printLine(const QString &line)
 {
@@ -163,6 +178,7 @@ int main(int argc, char *argv[])
                            : address.toString())
                   .arg(mediaServer.port()));
 
+#ifdef Q_OS_UNIX
     if (::pipe(gSignalPipe) == 0) {
         auto *notifier = new QSocketNotifier(gSignalPipe[0], QSocketNotifier::Read, &app);
         QObject::connect(notifier, &QSocketNotifier::activated, &app, [] { QCoreApplication::quit(); });
@@ -170,5 +186,9 @@ int main(int argc, char *argv[])
         std::signal(SIGTERM, onSignal);
     }
     std::signal(SIGPIPE, SIG_IGN);
+#else
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+#endif
     return app.exec();
 }

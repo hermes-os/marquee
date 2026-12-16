@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Marquee
+GenericName=Home Theater
+Comment=Browse and play your movie and TV library
+Exec=marquee --fullscreen
+Icon=marquee
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=movies;tv;media;theater;
+StartupNotify=true
+StartupWMClass=marquee

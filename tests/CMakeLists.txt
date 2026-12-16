@@ -106,9 +106,12 @@ marquee_add_test(tst_home_screen
 # A library root on a drive that is unplugged under an automount blocks every
 # file system call that reaches it. The shipped shell runs with such a root, and
 # a probe in the test executable counts what the GUI thread asks of its paths.
-marquee_add_test(tst_unavailable_root
-    browse/tst_unavailable_root.cpp
-)
+# The probe replaces C library entry points, which only works on Linux.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    marquee_add_test(tst_unavailable_root
+        browse/tst_unavailable_root.cpp
+    )
+endif()
 
 # Play Something's pick is a plain function over projected items: no window.
 marquee_add_test(tst_play_something
@@ -319,9 +322,12 @@ marquee_add_test(tst_profile_picker
     profiles/tst_profile_picker.cpp
 )
 
-marquee_add_test(tst_kids_content
-    profiles/tst_kids_content.cpp
-)
+# Its GUI-thread file probe is Linux only (support/GuiThreadIoProbe.hpp).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    marquee_add_test(tst_kids_content
+        profiles/tst_kids_content.cpp
+    )
+endif()
 
 marquee_add_test(tst_search_session
     search/tst_search_session.cpp
@@ -364,5 +370,8 @@ marquee_add_test(tst_metadata_models
 )
 
 # The standalone media server and the web client it serves.
-add_subdirectory(server)
+# The server's process checks read /proc and signal processes: Linux only.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_subdirectory(server)
+endif()
 add_subdirectory(web)

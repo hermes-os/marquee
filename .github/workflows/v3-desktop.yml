@@ -1,0 +1,173 @@
+name: v3 desktop builds
+
+# Builds Marquee v3 (the C++/Qt desktop app and marquee-server) on Linux
+# x86_64 and ARM64, macOS and Windows, runs the tests that do not need a real
+# display, and makes each system's package with CPack to prove it can be
+# made. The packages are not uploaded: publishing v3 binaries is a release
+# decision (docs/operations/source-publication.md). The frozen Swift v2
+# download is macos-release.yml.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: "6.8.3"
+  QT_QPA_PLATFORM: offscreen
+  QT_QPA_PLATFORMTHEME: none
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            qt_host: linux
+            qt_arch: linux_gcc_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build cmake pkg-config libmpv-dev ffmpeg \
+            libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libfontconfig1-dev \
+            fonts-dejavu-core
+
+      - name: Qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: ${{ matrix.qt_host }}
+          target: desktop
+          arch: ${{ matrix.qt_arch }}
+          modules: qtshadertools
+          cache: true
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DMARQUEE_BUILD_TESTS=ON \
+            -DMARQUEE_WARNINGS_AS_ERRORS=OFF
+
+      - name: Build
+        run: cmake --build build/ci
+
+      - name: Test
+        run: ctest --test-dir build/ci --output-on-failure --timeout 900
+
+      - name: Package
+        run: |
+          (cd build/ci && cpack -G TGZ -B packages)
+          ls -l build/ci/packages
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Dependencies
+        run: |
+          brew update
+          brew install qt mpv ninja pkgconf ffmpeg
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" \
+            -DMARQUEE_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build/ci
+
+      # The suite has not had a recorded green run on macOS yet (issues.md):
+      # its result is reported, and the build and package still gate.
+      - name: Test
+        continue-on-error: true
+        run: ctest --test-dir build/ci --output-on-failure --timeout 900
+
+      - name: Package
+        run: |
+          (cd build/ci && cpack -G DragNDrop -B packages)
+          ls -l build/ci/packages
+          # What the packed app loads: Qt and libmpv from inside the bundle.
+          find build/ci/_CPack_Packages -maxdepth 5 -name Marquee.app -type d \
+            -exec otool -L {}/Contents/MacOS/Marquee \;
+
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: MSYS2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-declarative
+            mingw-w64-ucrt-x86_64-qt6-shadertools
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-mpv
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-nsis
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DMARQUEE_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build/ci
+
+      # As on macOS: reported, not yet gating (issues.md).
+      - name: Test
+        continue-on-error: true
+        run: ctest --test-dir build/ci --output-on-failure --timeout 900
+
+      - name: Package
+        run: |
+          (cd build/ci && cpack -G "NSIS;ZIP" -B packages)
+          ls -l build/ci/packages

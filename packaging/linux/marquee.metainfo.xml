@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <!-- The id matches the desktop file and the Wayland app id the app sets
+       (QGuiApplication::setDesktopFileName), which window rules already
+       name; it is not reverse-DNS for that reason. -->
+  <id>marquee</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>Marquee</name>
+  <developer id="io.github.hermes-os">
+    <name>Hermes OS</name>
+  </developer>
+  <summary>A home theater for your own movie and TV library</summary>
+  <description>
+    <p>
+      Marquee browses and plays the films and shows in your own folders on a
+      big screen, with a remote. It works offline, and can also stream from a
+      Marquee server or Tape Machine on your network, over Tailscale, or
+      through an HTTPS tunnel.
+    </p>
+  </description>
+  <launchable type="desktop-id">marquee.desktop</launchable>
+  <url type="homepage">https://github.com/hermes-os/marquee</url>
+  <content_rating type="oars-1.1"/>
+</component>

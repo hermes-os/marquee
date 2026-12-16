@@ -1,0 +1,43 @@
+# Marquee for Arch Linux and Omarchy, x86_64 and aarch64.
+#
+# Build from a checkout with scripts/package-arch.sh, which archives HEAD
+# beside this file and runs makepkg; for a release, replace the source with
+# the release archive and its checksum. Never ship SKIP for a release.
+pkgname=marquee
+pkgver=3.0.0
+pkgrel=1
+pkgdesc='Home theater for a local movie and TV library, with media server streaming'
+arch=('x86_64' 'aarch64')
+url='https://github.com/hermes-os/marquee'
+license=('GPL-3.0-only')
+depends=(
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-wayland'
+  'mpv'
+  'sqlite'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'pkgconf'
+  'qt6-shadertools'
+)
+optdepends=(
+  'ffmpeg: converted streams and probing in marquee-server'
+)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "$srcdir/$pkgname-$pkgver" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_INSTALL_LIBDIR=lib \
+    -DMARQUEE_BUILD_TESTS=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

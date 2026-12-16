@@ -251,14 +251,13 @@ it is unknown. Comparing v3 against standalone mpv cannot separate host
 provisioning from a shared libmpv defect, because both drive libmpv.
 Found: retired ISSUE-002, carried over unchanged in substance.
 
-## No package, desktop entry, sanitizer run, or crash collection
-Where: `CMakeLists.txt` (`install(TARGETS marquee …)` only),
-`src/main.cpp` (`setDesktopFileName("marquee")`), `scripts/`.
-What happens: no PKGBUILD or `.desktop` file exists, so the app cannot be
-installed as a desktop application. `MARQUEE_ENABLE_SANITIZERS` exists but no
-script or CI job runs it, and there is no install, upgrade, or migration smoke
-test. Nothing collects crash logs.
-Found: `git ls-files` and `git grep sanitiz` at 81c8fa8.
+## No sanitizer run, install smoke test, or crash collection
+Where: `CMakeLists.txt`, `cmake/Packaging.cmake`, `scripts/`.
+What happens: `MARQUEE_ENABLE_SANITIZERS` exists but no script or CI job runs
+it, and there is no install, upgrade, or migration smoke test of an installed
+package. Nothing collects crash logs.
+Found: `git ls-files` and `git grep sanitiz` at 81c8fa8; re-checked when the
+packages were added.
 
 ## Storage sources are not built
 Where: `src/catalog/`, `src/settings/SettingsStore.*` (`libraryRoots`,
@@ -493,3 +492,8 @@ Found: the media server and web app work, which had only the container's Chromiu
 Where: `MediaTools::startHls` (`src/server/MediaTools.cpp`), `GET /api/v1/stream/{id}/hls/…`.
 What happens: the encoder writes an EVENT playlist that grows while it works, much faster than real time when the video is copied, and has no end tag until it is done. Chromium's native HLS (Chromium 158 in the container) treats any playlist without an end as live: it jumps to the newest segment on its first reload, then fails with `DEMUXER_ERROR_COULD_NOT_PARSE` after about five seconds. The web app does not use HLS where Media Source Extensions exist (every Chromium and Firefox, Safari on iPad and on iPhone since iOS 17.1); it plays the fragmented MP4 (`/stream/{id}/fmp4`), which the browser suite checks for continuous play, long pauses and seeks. HLS remains for Safari on older iPhones and for TV clients. The playlist carries `#EXT-X-START:TIME-OFFSET=0`, which Apple's players honour, but none of those players were run here. A TV client built on Chromium's or a similar player's live handling would hit the same jump. Suggested fix: a VOD playlist with every segment listed up front, which needs segment boundaries known before encoding (always re-encode with fixed keyframes, or read the file's keyframe index), and a server that starts the encoder at whichever segment is asked for.
 Found: the first review of the media server, reproduced again while fixing it.
+
+## The macOS and Windows builds have not run
+Where: `.github/workflows/v3-desktop.yml`, `cmake/Packaging.cmake`, `src/main.cpp` (the macOS GL format), `src/support/FileIdentity.cpp` (Windows), `src/server/server_main.cpp` (Windows).
+What happens: the workflow builds, tests and packs on Linux x86_64 and ARM64, macOS and Windows, but it has not run yet; only the Linux build, its gate and its `.tar.gz` were checked, in the worker container. The macOS and Windows test steps are `continue-on-error` until a first run shows which suites pass there (focus, fonts and the software scene graph differ). Unproven: that Homebrew's and MSYS2's libmpv render through Qt Quick's GL context (a 4.1 core profile on macOS), that the Qt deploy step and the runtime-dependency set gather every library libmpv needs, and the `.dmg` and installer themselves. The app is unsigned on both. Suggested next step: run the workflow, fix what it finds, then drop `continue-on-error`.
+Found: the all-OS desktop work, which had only a Linux container.

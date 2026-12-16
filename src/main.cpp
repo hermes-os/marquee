@@ -10,12 +10,24 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QStandardPaths>
+#include <QSurfaceFormat>
 
 #include "app/ApplicationController.hpp"
 
 int main(int argc, char *argv[])
 {
+    // libmpv renders into Qt Quick's OpenGL context on every system
+    // (MpvVideoItem); Qt would otherwise pick Metal on macOS and Direct3D
+    // on Windows.
     QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+#ifdef Q_OS_MACOS
+    // macOS offers OpenGL 2.1 unless a core profile is asked for; Qt Quick
+    // and libmpv's renderer both want 4.1 core there.
+    QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setVersion(4, 1);
+    format.setProfile(QSurfaceFormat::CoreProfile);
+    QSurfaceFormat::setDefaultFormat(format);
+#endif
 
     QGuiApplication app(argc, argv);
     std::setlocale(LC_NUMERIC, "C");

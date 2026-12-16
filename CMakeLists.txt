@@ -16,6 +16,11 @@ option(MARQUEE_ENABLE_SANITIZERS "Enable address and undefined-behavior sanitize
 option(MARQUEE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
 include(GNUInstallDirs)
+
+if(MSVC)
+    # Sources are UTF-8; Qt's headers expect a conforming __cplusplus.
+    add_compile_options(/utf-8 /Zc:__cplusplus)
+endif()
 include(cmake/CompilerWarnings.cmake)
 include(cmake/Sanitizers.cmake)
 
@@ -32,8 +37,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
     Sql
 )
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
+include(cmake/Mpv.cmake)
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -256,7 +260,7 @@ target_link_libraries(marquee_core PUBLIC
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
-    PkgConfig::MPV
+    marquee::mpv
 )
 
 marquee_set_project_warnings(marquee_core)
@@ -274,9 +278,26 @@ target_link_libraries(marquee PRIVATE
 marquee_set_project_warnings(marquee)
 marquee_enable_sanitizers(marquee)
 
-install(TARGETS marquee
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+# The desktop app is a windowed program on Windows and an application bundle
+# on macOS; on Linux it stays the `marquee` binary its desktop entry names.
+set_target_properties(marquee PROPERTIES
+    WIN32_EXECUTABLE TRUE
+    MACOSX_BUNDLE TRUE
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in"
+    MACOSX_BUNDLE_BUNDLE_NAME "Marquee"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.hermes-os.marquee"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    MACOSX_BUNDLE_ICON_FILE "Marquee.icns"
 )
+if(APPLE OR WIN32)
+    set_target_properties(marquee PROPERTIES OUTPUT_NAME "Marquee")
+endif()
+if(WIN32)
+    target_sources(marquee PRIVATE packaging/windows/marquee.rc)
+endif()
+
+include(cmake/Packaging.cmake)
 
 include(cmake/MarqueeServer.cmake)
 
