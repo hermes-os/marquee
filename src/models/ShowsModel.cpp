@@ -5,7 +5,6 @@
 #include "profiles/ContentPolicy.hpp"
 
 #include <QChar>
-#include <QCollator>
 #include <QHash>
 #include <QLatin1Char>
 #include <QRegularExpression>
@@ -100,12 +99,7 @@ namespace
 
 [[nodiscard]] bool caseInsensitiveBefore(const QString &left, const QString &right)
 {
-    static const QCollator collator = [] {
-        QCollator built;
-        built.setCaseSensitivity(Qt::CaseInsensitive);
-        return built;
-    }();
-    return collator.compare(left, right) < 0;
+    return browse::localizedCompare(left, right) < 0;
 }
 
 [[nodiscard]] QVariantMap episodeMap(const MediaItem &episode, bool isUpNext)

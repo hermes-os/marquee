@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import "SoftShadowCache.js" as ShadowCache
 
 // One SwiftUI `.shadow(color:radius:y:)` cast from a rounded rectangle or a
 // circle, drawn the way FocusFrame.qml casts its halo: the shape's shadow with
@@ -11,7 +12,9 @@ import QtQuick.Effects
 // wait on the CPU: a Canvas `shadowBlur` is a raster convolution on the GUI
 // thread that costs about 370 ms for one 286 px shadow. The software scene
 // graph (the offscreen test platform) has no shader effects, so it keeps the
-// Canvas, which is the only way it can show a blur at all.
+// Canvas, which is the only way it can show a blur at all, and copies a
+// shadow it has already painted (SoftShadowCache.js) rather than blurring it
+// again.
 Item {
     id: root
 
@@ -51,7 +54,10 @@ Item {
         id: canvasLoader
 
         anchors.fill: parent
-        active: root.software
+        // Not while hidden either: a hidden panel's shadow would otherwise
+        // be blurred on the GUI thread for nothing, seconds for a large one.
+        active: root.software && root.visible && root.width > 0 && root.height > 0
+            && root.shadowColor.a > 0
         sourceComponent: canvasShadow
     }
 
@@ -165,6 +171,25 @@ Item {
                 if (root.width <= 0 || root.height <= 0 || root.shadowColor.a <= 0) {
                     return
                 }
+                // A copy is exact only at one device pixel per point: at
+                // other ratios `getImageData` reads device pixels by
+                // logical coordinates. Where the window has no
+                // `devicePixelRatio` property (Qt 6.8), its screen's is read.
+                const window = canvas.Window.window
+                const ratio = window === null ? 0
+                    : (window.devicePixelRatio !== undefined ? window.devicePixelRatio
+                                                             : canvas.Screen.devicePixelRatio)
+                const reusable = ratio === 1
+                const name = reusable
+                    ? ShadowCache.key(width, height, root.reach, root.radius, root.blur,
+                                      root.offsetY, [root.shadowColor.r, root.shadowColor.g,
+                                                     root.shadowColor.b, root.shadowColor.a])
+                    : ""
+                const kept = reusable ? ShadowCache.take(name) : undefined
+                if (kept !== undefined) {
+                    context.drawImage(kept, 0, 0)
+                    return
+                }
                 const x = root.reach
                 const y = root.reach
                 context.save()
@@ -183,6 +208,9 @@ Item {
                 shapePath(context, x, y, root.width, root.height, root.radius)
                 context.fill()
                 context.restore()
+                if (reusable) {
+                    ShadowCache.keep(name, context.getImageData(0, 0, width, height))
+                }
             }
         }
     }

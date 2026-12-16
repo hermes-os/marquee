@@ -201,8 +201,16 @@ FocusScope {
         function onVisibleChanged() {
             if (!folderDialog.visible) {
                 // The panel hands focus back as it closes; the page takes
-                // it again once that has settled.
+                // it again once that has settled. Where the panel was a
+                // window of its own (before Qt 6.10), the theater window
+                // asks to be the active window again: until it is, no item
+                // in it can hold the remote, and not every platform gives
+                // it back by itself (Qt 6.8's offscreen one does not).
                 Qt.callLater(function() {
+                    const window = root.Window.window
+                    if (window !== null && !("popupType" in folderDialog)) {
+                        window.requestActivate()
+                    }
                     root.forceActiveFocus()
                     root.folderPanelOpen = false
                 })
@@ -361,10 +369,10 @@ FocusScope {
         acceptLabel: qsTr("Add Folder")
         // The panel stays inside the theater window rather than opening a
         // second top-level over a fullscreen surface, and its close hands
-        // the remote straight back to the page. Qt 6.10 gave Qt's own
-        // dialogs a window of their own unless `popupType` says Item; before
-        // 6.10 they always open inside the window and have no such property,
-        // so it is set only where it exists.
+        // the remote straight back to the page. From Qt 6.10 `popupType`
+        // Item says so. Earlier Qt has no such property and always opens
+        // Qt's own panel as a window of its own (6.8 does), so it is set
+        // only where it exists, and the close below takes the window back.
         Component.onCompleted: {
             if ("popupType" in folderDialog)
                 folderDialog.popupType = Popup.Item

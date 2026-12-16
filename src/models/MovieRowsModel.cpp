@@ -4,7 +4,6 @@
 #include "profiles/ContentPolicy.hpp"
 
 #include <QAbstractItemModel>
-#include <QCollator>
 #include <QHash>
 #include <QLatin1String>
 #include <QSet>
@@ -30,15 +29,6 @@ struct ComposedRow
     QVector<MediaItem> items;
 };
 
-[[nodiscard]] const QCollator &localizedCollator()
-{
-    static const QCollator collator = [] {
-        QCollator built;
-        built.setCaseSensitivity(Qt::CaseInsensitive);
-        return built;
-    }();
-    return collator;
-}
 
 /// BrowseSnapshotStore.swift:3008-3048 `buildMovieRows`.
 [[nodiscard]] QVector<ComposedRow> composeRows(QVector<MediaItem> movies)
@@ -110,7 +100,7 @@ struct ComposedRow
     // and a genre that holds every movie.
     std::stable_sort(genreOrder.begin(), genreOrder.end(),
                      [](const QString &left, const QString &right) {
-                         return localizedCollator().compare(left, right) < 0;
+                         return browse::localizedCompare(left, right) < 0;
                      });
     QSet<QString> allIds;
     for (const KeyedItem &entry : std::as_const(keyed)) {

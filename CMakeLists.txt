@@ -106,6 +106,7 @@ qt_add_qml_module(marquee_core
     RESOURCES
         resources/icons/marquee.svg
         resources/interactive/bandersnatch.json
+        qml/components/SoftShadowCache.js
         qml/components/SymbolPaths.js
 
     SOURCES

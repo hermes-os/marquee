@@ -52,6 +52,7 @@ Run one target with `ctest --test-dir build/v3-debug -R '<regex>'
 | Settings, Reduce Motion | `^tst_settings_store$`, `^tst_settings_screen$` |
 | Catalog schema, repository, scanner | `^tst_catalog_bootstrap$`, `^tst_library_scanner$`, `^tst_tv_scanner$` |
 | Home poster cards and header | `^tst_library_browse` (also runs `_hidpi`) |
+| Soft shadows on the software scene graph (a hidden one paints nothing; a repeat is copied, to the pixel) | `^tst_soft_shadow$` |
 | Home rows (rules, then the screen) | `^tst_home_rows$`, `^tst_home_taste_rows$`, `^tst_home_screen$` |
 | Home hero (selection and carousel, then the screen) | `^tst_hero_spotlight$`, `^tst_home_screen$`, `^tst_library_scanner$` |
 | Play Something (the pick, then the controls) | `^tst_play_something$`, `^tst_home_rows$`, `^tst_home_screen$`, `^tst_sidebar_navigation` |

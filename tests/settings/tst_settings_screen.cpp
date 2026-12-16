@@ -313,8 +313,9 @@ private slots:
         auto *dialog = shell.screen->findChild<QObject *>(QStringLiteral("folderDialog"));
         QVERIFY(dialog != nullptr);
         QVERIFY(!dialog->property("visible").toBool());
-        // Inside the theater window on every Qt: Qt 6.10 and later need
-        // popupType Item (0) for that, and earlier ones have no popupType.
+        // Inside the theater window from Qt 6.10, where popupType Item (0)
+        // says so; earlier Qt has no popupType and opens the panel as a
+        // window of its own, which the close below must take back from.
         const QVariant popupType = dialog->property("popupType");
         QVERIFY2(!popupType.isValid() || popupType.toInt() == 0,
                  qPrintable(popupType.toString()));

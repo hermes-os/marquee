@@ -25,6 +25,10 @@ function(marquee_add_test target)
     )
 endfunction()
 
+marquee_add_test(tst_soft_shadow
+    browse/tst_soft_shadow.cpp
+)
+
 marquee_add_test(tst_navigation_controller
     navigation/tst_navigation_controller.cpp
 )

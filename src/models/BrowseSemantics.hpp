@@ -18,6 +18,12 @@ namespace browse
 /// meaningful tokens. An empty key means the title has no family of its own.
 [[nodiscard]] QString franchiseKey(const QString &title);
 
+/// `localizedCaseInsensitiveCompare`, which every released browse and search
+/// sort uses: the default locale's case-insensitive collation, so a superscript
+/// digit sorts as a digit and \u00C6 beside A rather than by code point. It
+/// follows `QLocale::setDefault`, made again when the default changes.
+[[nodiscard]] int localizedCompare(const QString &left, const QString &right);
+
 /// BrowseSnapshotStore.swift:2016-2020 `MovieBrowseSortKey`: a title's family,
 /// its year (0 where the released key is nil) and its title.
 struct MovieBrowseSortKey

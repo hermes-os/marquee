@@ -649,6 +649,10 @@ private slots:
         const auto restoreLocale = qScopeGuard([previousLocale] {
             QLocale::setDefault(previousLocale);
         });
+        // A sort made under another locale first (the C locale of a runner
+        // with LANG=C.UTF-8) must not leave its collation behind.
+        QLocale::setDefault(QLocale::c());
+        QVERIFY(browse::localizedCompare(QStringLiteral("zebra"), QStringLiteral("ørbital")) < 0);
         QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
 
         const MediaItem source = projectedItem(1024);

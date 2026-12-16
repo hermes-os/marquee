@@ -39,9 +39,15 @@ intermediate version bump.
   `.github/workflows/v3-desktop.yml` builds, tests and packs on all four.
 - What the workflow's first run found on those systems is fixed. Settings'
   folder dialog loads on Qt 6.8 and 6.9, which have no `popupType` (on 6.8
-  the whole window failed to load). A macOS build no longer links without
-  libmpv when pkg-config cannot read Homebrew's `mpv.pc`: it finds libmpv
-  where `mpv.pc` says it is and warns, or stops with an error. On Windows a
+  the whole window failed to load), and since Qt before 6.10 opens it as a
+  window of its own, closing it makes the theater window active again so
+  the remote comes back to Settings. On the software scene graph (no GPU,
+  and the offscreen test platform) a hidden panel no longer blurs its
+  shadow, and a card's shadow already blurred is copied rather than blurred
+  again: Home's first frame there fell from about 2.3 s to 0.3 s. A macOS
+  build no longer links without libmpv when pkg-config cannot read
+  Homebrew's `mpv.pc`: it finds libmpv where `mpv.pc` says it is and warns,
+  or stops with an error. On Windows a
   folder whose name starts with a dot (a `.Trash-1000` on a shared drive) is
   no longer scanned into the library, and the tests run as console programs
   that start the app and helpers the build made. On a case-insensitive drive

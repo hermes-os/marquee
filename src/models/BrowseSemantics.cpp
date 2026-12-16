@@ -4,6 +4,7 @@
 
 #include <QChar>
 #include <QCollator>
+#include <QLocale>
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QStringList>
@@ -113,20 +114,21 @@ QString franchiseKey(const QString &title)
     return {};
 }
 
-namespace
+int localizedCompare(const QString &left, const QString &right)
 {
-// localizedCaseInsensitiveCompare, which every released browse sort uses:
-// locale collation, so a superscript digit sorts as a digit rather than by
-// code point.
-[[nodiscard]] const QCollator &localizedCollator()
-{
-    static const QCollator collator = [] {
-        QCollator built;
+    // A collator is costly to make and sorts call this for every comparison,
+    // so one is kept per thread (the catalog worker sorts too) and made again
+    // only when the default locale is no longer the one it was made for.
+    const auto make = [] {
+        QCollator built{QLocale()};
         built.setCaseSensitivity(Qt::CaseInsensitive);
         return built;
-    }();
-    return collator;
-}
+    };
+    thread_local QCollator collator = make();
+    if (collator.locale() != QLocale()) {
+        collator = make();
+    }
+    return collator.compare(left, right);
 }
 
 // BrowseSnapshotStore.swift:2026-2032. The key is composed once per title
@@ -148,7 +150,7 @@ MovieBrowseSortKey movieBrowseSortKey(const MediaItem &item, const QString &fran
 bool compareMovieBrowseSortKeys(const MovieBrowseSortKey &lhs, const MovieBrowseSortKey &rhs)
 {
     if (lhs.family != rhs.family) {
-        return localizedCollator().compare(lhs.family, rhs.family) < 0;
+        return localizedCompare(lhs.family, rhs.family) < 0;
     }
     if (lhs.year != rhs.year) {
         const auto yearOrMax = [](int year) {
@@ -156,7 +158,7 @@ bool compareMovieBrowseSortKeys(const MovieBrowseSortKey &lhs, const MovieBrowse
         };
         return yearOrMax(lhs.year) < yearOrMax(rhs.year);
     }
-    return localizedCollator().compare(lhs.title, rhs.title) < 0;
+    return localizedCompare(lhs.title, rhs.title) < 0;
 }
 
 // BrowseSnapshotStore.swift:2044-2046.

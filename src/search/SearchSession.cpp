@@ -4,7 +4,6 @@
 #include "models/LibraryModel.hpp"
 
 #include <QChar>
-#include <QCollator>
 #include <QFileInfo>
 #include <QSet>
 #include <QUrl>
@@ -224,17 +223,6 @@ namespace
     return parts.join(QStringLiteral(" \u00B7 "));
 }
 
-// `localizedCaseInsensitiveCompare`, which the released sorts use: locale
-// collation, so a superscript digit sorts as a digit rather than by code point.
-[[nodiscard]] const QCollator &localizedCollator()
-{
-    static const QCollator collator = [] {
-        QCollator instance;
-        instance.setCaseSensitivity(Qt::CaseInsensitive);
-        return instance;
-    }();
-    return collator;
-}
 }
 
 SearchSession::SearchSession(LibraryModel *library, QObject *parent)
@@ -379,7 +367,7 @@ void SearchSession::rebuildSuggestionValues()
     }
     std::sort(m_suggestionValues.begin(), m_suggestionValues.end(),
               [](const QPair<QString, QString> &lhs, const QPair<QString, QString> &rhs) {
-                  return localizedCollator().compare(lhs.first, rhs.first) < 0;
+                  return browse::localizedCompare(lhs.first, rhs.first) < 0;
               });
 }
 

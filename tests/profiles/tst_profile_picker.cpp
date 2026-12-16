@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScopeGuard>
@@ -258,7 +259,9 @@ private slots:
         QQmlApplicationEngine engine;
         QQuickWindow *window = loadMainWindow(controller, engine);
         QVERIFY(window != nullptr);
-        QQuickItem *picker = pickerOf(window);
+        // Guarded: a picker gone before its fade ends fails the case below
+        // rather than taking the whole binary down with it.
+        const QPointer<QQuickItem> picker(pickerOf(window));
         QVERIFY(picker != nullptr);
         QTRY_VERIFY(picker->hasActiveFocus());
 
@@ -268,6 +271,7 @@ private slots:
 
         QSignalSpy exitSpy(&controller, &ApplicationController::profileExitInFlightChanged);
         QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY2(picker, "the picker left before its exit fade ended");
 
         QVERIFY(controller.profileExitInFlight());
         QCOMPARE(controller.activeProfileId(), kids);
@@ -286,6 +290,7 @@ private slots:
 
         // A second choice while the exit runs is refused (AppState.swift:267).
         QTest::keyClick(window, Qt::Key_Left);
+        QVERIFY2(picker, "the picker left before its exit fade ended");
         QCOMPARE(focusProfileId(picker), kids);
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(controller.activeProfileId(), kids);
@@ -820,7 +825,16 @@ private slots:
             controller.showMediaDetails(top);
             QTRY_COMPARE(controller.navigation()->route(), NavigationController::Route::Details);
         }
+        // Back leaves a player that failed (no GL here) at once; one that is
+        // still starting first hides its HUD (PlayerScreen.qml), and the
+        // second press leaves.
         QTest::keyClick(window, Qt::Key_Escape);
+        if (player
+            && !QTest::qWaitFor([&controller] {
+                   return controller.navigation()->route() != NavigationController::Route::Player;
+               }, 1000)) {
+            QTest::keyClick(window, Qt::Key_Escape);
+        }
         QTRY_COMPARE(controller.navigation()->route(), NavigationController::Route::Home);
         QVERIFY(home->heroFocused());
         QCOMPARE(home->focus()->row(), 0);
