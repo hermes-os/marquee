@@ -63,6 +63,16 @@ public:
                  const QString &subtitle = QString(),
                  const std::optional<StoryStart> &storyStart = std::nullopt);
 
+    /// Opens a media server's stream of a catalog title, as `prepare` opens
+    /// a file. `streamUrl` carries no credential; the surface finds what it
+    /// needs to open it in `stream_access`.
+    void prepareStream(const QUrl &streamUrl,
+                       const QString &title,
+                       const QString &mediaId,
+                       qint64 resumePositionMs = 0,
+                       const QString &subtitle = QString(),
+                       const std::optional<StoryStart> &storyStart = std::nullopt);
+
     /// What libmpv is currently doing, as the player surface sees it. The
     /// controller keeps the policy that decides which of these become rows.
     Q_INVOKABLE void reportPlayback(double positionSeconds,
@@ -110,6 +120,12 @@ signals:
     void storyBookmarkRecorded(QString mediaId, QJsonObject bookmark);
 
 private:
+    void prepareUrl(const QUrl &url,
+                    const QString &title,
+                    const QString &mediaId,
+                    qint64 resumePositionMs,
+                    const QString &subtitle,
+                    const std::optional<StoryStart> &storyStart);
     void setStartPositionMs(qint64 value);
     void recordProgress();
     /// A branching film's row: the story time watched against the length of

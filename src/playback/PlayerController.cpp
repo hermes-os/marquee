@@ -99,6 +99,30 @@ void PlayerController::prepare(const QString &validatedLocalPath,
                                const QString &subtitle,
                                const std::optional<StoryStart> &storyStart)
 {
+    qCInfo(logPlayback) << "prepared" << validatedLocalPath;
+    prepareUrl(QUrl::fromLocalFile(validatedLocalPath), title, mediaId, resumePositionMs,
+               subtitle, storyStart);
+}
+
+void PlayerController::prepareStream(const QUrl &streamUrl,
+                                     const QString &title,
+                                     const QString &mediaId,
+                                     qint64 resumePositionMs,
+                                     const QString &subtitle,
+                                     const std::optional<StoryStart> &storyStart)
+{
+    // The address names the server and the title, never a credential.
+    qCInfo(logPlayback) << "prepared stream" << streamUrl.toString(QUrl::RemoveQuery);
+    prepareUrl(streamUrl, title, mediaId, resumePositionMs, subtitle, storyStart);
+}
+
+void PlayerController::prepareUrl(const QUrl &nextUrl,
+                                  const QString &title,
+                                  const QString &mediaId,
+                                  qint64 resumePositionMs,
+                                  const QString &subtitle,
+                                  const std::optional<StoryStart> &storyStart)
+{
     endSession();
 
     m_mediaId = mediaId;
@@ -109,12 +133,10 @@ void PlayerController::prepare(const QString &validatedLocalPath,
                                                   resumePositionMs)
                                   : resumePositionMs);
 
-    const QUrl nextUrl = QUrl::fromLocalFile(validatedLocalPath);
     // The same file prepared again (an episode replayed from the start, or a
     // loose file reopened) must still reload, so the url change is announced
     // whenever a session begins.
     m_currentFileUrl = nextUrl;
-    qCInfo(logPlayback) << "prepared" << validatedLocalPath;
     emit currentFileUrlChanged();
 
     if (m_title != title || m_subtitle != subtitle) {

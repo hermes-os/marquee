@@ -217,6 +217,9 @@ private slots:
         QTRY_VERIFY(focusedIs(shell, "onlineMetadataRow"));
         press(shell, Qt::Key_Down);
         QTRY_VERIFY(focusedIs(shell, "rescanRow"));
+        // v3's media servers follow the library: none here, so only Add.
+        press(shell, Qt::Key_Down);
+        QTRY_VERIFY(focusedIs(shell, "addServerButton"));
         press(shell, Qt::Key_Down);
         QTRY_VERIFY(focusedIs(shell, "hardwareDecodingRow"));
         press(shell, Qt::Key_Down);
@@ -264,7 +267,7 @@ private slots:
         press(shell, Qt::Key_Return);
         QTRY_COMPARE(settings->onlineMetadataEnabled(), !onlineBefore);
 
-        for (int step = 0; step < 4; ++step) {
+        for (int step = 0; step < 5; ++step) {
             press(shell, Qt::Key_Down);
         }
         QTRY_VERIFY(focusedIs(shell, "subtitleLanguageRow"));
@@ -357,7 +360,7 @@ private slots:
         Shell shell;
         QVERIFY(openSettings(shell));
 
-        for (int step = 0; step < 14; ++step) {
+        for (int step = 0; step < 15; ++step) {
             press(shell, Qt::Key_Down);
         }
         QTRY_VERIFY(focusedIs(shell, "watchHistoryRow"));

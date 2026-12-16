@@ -64,6 +64,7 @@ Run one target with `ctest --test-dir build/v3-debug -R '<regex>'
 | Search | `^tst_search_session$`, `^tst_search_screen$` |
 | Media server (`/api/v1`: pairing and unpairing beside a running server, catalog, Range, fragmented MP4 and HLS encoders, subtitles, story, watch state, Kids scope) | `^tst_media_server$` |
 | Web app (pure modules, then the whole app in headless Chromium against `marquee-server`; screenshots in `.local/shots/`) | `^web_unit$`, `^web_browser$` |
+| Desktop media-server client (catalog migration 9, both `/api/v1` dialects, sync and watch state, pairing, the cloud library, Settings' Media Servers, the shell with a server beside a folder, streaming through libmpv) | `^tst_remote_sync$`, `^tst_remote_servers$`, `^tst_remote_settings$`, `^tst_remote_shell$`, `^tst_catalog_bootstrap$` |
 
 Change-specific additions:
 
@@ -96,6 +97,16 @@ Change-specific additions:
   exercised on a display-backed OpenGL session. `tst_player_window` builds the
   same chain so its title-shadow case, which needs the OpenGL scene graph, runs
   under an X display (xvfb) and skips on a headless offscreen run.
+- `tests/remote/` runs the desktop client against `MockMediaApi.hpp`, a real
+  HTTP server in the test process (the HTTP server `marquee-server` uses) that
+  answers in Marquee's or Tape Machine's spelling of `/api/v1`. It proves
+  requests, headers, sync, recovery and the screens; it says nothing about a
+  real Tape Machine. `tst_remote_shell`'s streaming case
+  (`aRemoteTitleStreamsThroughLibmpv`) needs the OpenGL scene graph and skips
+  offscreen. `scripts/headless-wayland-run.sh <test>` runs a test inside a
+  headless Weston with its GL renderer, which works where xvfb's X plugin
+  aborts (a libxkbcommon assertion in the worker container); set
+  `MARQUEE_REMOTE_SHOTS=.local/shots/desktop` to save the screens it reaches.
 - Browse fixtures that need a window narrower than the compositor grants skip as
   an unsupported fixture rather than passing. Count skips; do not call a run
   with skips acceptance.

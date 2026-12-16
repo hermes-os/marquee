@@ -23,7 +23,10 @@ public:
         /// TVShowsDetailView.swift:110-116: one show's detail, presented over
         /// the shows grid and dismissed back to it.
         ShowDetail,
-        Player
+        Player,
+        /// Tape Machine's cloud library: search, request, the ingest queue.
+        /// Reachable only while `CloudLibrary::available`.
+        Cloud
     };
     Q_ENUM(Route)
 

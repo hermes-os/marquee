@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -9,6 +10,7 @@
 #include "catalog/LibraryScanner.hpp"
 #include "catalog/MediaItem.hpp"
 #include "catalog/MetadataStore.hpp"
+#include "catalog/RemoteTitle.hpp"
 
 /// Reads and writes the library rows of an already migrated catalog. It owns
 /// the connection it queries, so one instance belongs to one thread. Every
@@ -98,12 +100,53 @@ public:
     /// rebuilt without scanning again.
     [[nodiscard]] QVector<LibraryRoot> knownRoots() const;
 
+    // Media servers (src/remote/). A server's root is registered by
+    // `registerRoots` from `LibraryRootPaths::servers` and never scanned; its
+    // rows change only through these calls.
+
+    /// Stores one catalog answer of server `serverId` in a single
+    /// transaction: a full answer replaces the server's rows, a delta
+    /// upserts and removes. Nothing is removed while the server says its
+    /// own library is unreadable. Every kept title keeps its id, its watch
+    /// progress and its cached artwork. Records the cursor for the next sync.
+    void applyRemoteCatalog(const QString &serverId, const RemoteCatalogPage &page);
+    /// The cursor the last stored answer of `serverId` carried, empty before
+    /// the first.
+    [[nodiscard]] QString remoteCursor(const QString &serverId);
+    /// Forgets the cursor, so the next sync asks for the whole catalog.
+    void clearRemoteCursor(const QString &serverId);
+    /// Records whether the last attempt to reach `serverId` succeeded. The
+    /// rows stay either way.
+    void setRemoteReachable(const QString &serverId, bool reachable);
+    /// The artwork `serverId` has that is not cached yet, at most `limit`.
+    [[nodiscard]] QVector<RemoteArtworkNeed> remoteArtworkNeeds(const QString &serverId,
+                                                               int limit);
+    /// Records that `kind` artwork of `mediaId` is cached as `fileName` under
+    /// the remote artwork directory.
+    void setRemoteArtwork(const QString &mediaId, const QString &kind, const QString &fileName);
+    /// Server title id to catalog media id, for every title of `serverId`.
+    [[nodiscard]] QHash<QString, QString> remoteMediaIds(const QString &serverId);
+    /// The subtitle list the catalog carried inline for `mediaId`, as JSON;
+    /// empty when there was none.
+    [[nodiscard]] QByteArray remoteSubtitles(const QString &mediaId);
+    /// Deletes everything of a server the viewer removed: its root, titles,
+    /// their progress and its sync state. The cached artwork files are the
+    /// caller's to delete.
+    void removeRemoteServer(const QString &serverId);
+    /// Where cached remote artwork lives; a projection names a cached copy as
+    /// a path inside it.
+    void setRemoteArtworkDirectory(const QString &directory);
+
 private:
     void applyAvailableScan(const LibraryRoot &root, const QVector<MediaItem> &items,
                             const QSet<QString> &unreadableIds, bool removeMissing);
     void markRootUnavailable(const LibraryRoot &root);
+    /// Fills in what only a remote title has: its server ids, metadata,
+    /// maturity, length and cached artwork.
+    void attachRemote(QVector<MediaItem> &items);
 
     CatalogDatabase m_database;
     QVector<LibraryRoot> m_knownRoots;
     MetadataStore::CacheDirectories m_metadataCache;
+    QString m_remoteArtworkDirectory;
 };

@@ -2,6 +2,8 @@
 
 #include <QDir>
 #include <QEvent>
+#include <QFile>
+#include <QJsonValue>
 #include <QEventLoop>
 #include <QMouseEvent>
 #include <QCoreApplication>
@@ -18,7 +20,10 @@
 #include "app/AppPaths.hpp"
 #include "catalog/CatalogDatabase.hpp"
 #include "catalog/CatalogWorker.hpp"
+#include "playback/StreamAccess.hpp"
 #include "profiles/ContentPolicy.hpp"
+#include "remote/ApiClient.hpp"
+#include "remote/MediaApi.hpp"
 #include "story/BranchingFilm.hpp"
 
 namespace
@@ -60,6 +65,9 @@ ApplicationController::ApplicationController(QObject *parent)
       m_profiles(AppPaths::profilesFile(), this),
       m_search(&m_library, this),
       m_settingsSession(*this, this),
+      m_serverStore(AppPaths::serversFile(), AppPaths::serverTokensFile()),
+      m_servers(&m_serverStore, this),
+      m_cloud(&m_servers, this),
       m_stories(AppPaths::storiesFile()),
       m_catalogThread(std::make_unique<QThread>()),
       m_startFullscreen(m_settings.startFullscreen())
@@ -176,6 +184,41 @@ ApplicationController::ApplicationController(QObject *parent)
         // rebuild that follows the player's close.
         m_homeRows.setPlayerActive(playing);
     });
+
+    // Media servers: a change to the list registers or drops their roots
+    // and syncs them; a server that answers a test is synced at once; a
+    // finished cloud ingest brings its title in.
+    connect(&m_servers, &RemoteServers::serversChanged, this, [this] {
+        requestCatalogRefresh();
+        syncMediaServers();
+    });
+    connect(&m_servers, &RemoteServers::syncRequested, this,
+            &ApplicationController::syncMediaServers);
+    connect(&m_servers, &RemoteServers::serverRemoved, this,
+            &ApplicationController::remoteServerForgetRequested);
+    connect(&m_cloud, &CloudLibrary::ingestFinished, this,
+            &ApplicationController::syncMediaServers);
+    // The cloud library is gone for a Kids profile, whatever the server says.
+    connect(this, &ApplicationController::activeProfileChanged, this,
+            [this] { m_cloud.setProfileRestricted(kidsMode()); });
+    connect(&m_navigation, &NavigationController::routeChanged, this, [this] {
+        m_cloud.setWatching(m_navigation.route() == NavigationController::Route::Cloud);
+    });
+    // A Kids profile, or a server gone, takes the Cloud Library screen away.
+    // Queued: a profile choice makes the library unavailable from inside
+    // setActiveProfile, and Home is built for the profile once the choice
+    // has finished, not halfway through it.
+    connect(
+        &m_cloud, &CloudLibrary::availableChanged, this,
+        [this] {
+            if (!m_cloud.available()
+                && m_navigation.route() == NavigationController::Route::Cloud) {
+                m_navigation.resetTo(NavigationController::Route::Home);
+            }
+        },
+        Qt::QueuedConnection);
+    m_remoteSyncTimer.setInterval(5 * 60 * 1000);
+    connect(&m_remoteSyncTimer, &QTimer::timeout, this, &ApplicationController::syncMediaServers);
 
     try {
         AppPaths::ensureDirectories();
@@ -402,8 +445,45 @@ void ApplicationController::startCatalogWorker()
     connect(this, &ApplicationController::effectiveLibraryRootsChanged,
             this, &ApplicationController::requestCatalogRefresh);
 
+    connect(this, &ApplicationController::remoteSyncRequested, worker, &CatalogWorker::syncRemote);
+    connect(this, &ApplicationController::remoteServerForgetRequested, worker,
+            &CatalogWorker::forgetRemoteServer);
+    connect(worker, &CatalogWorker::remoteSyncFinished, &m_servers,
+            &RemoteServers::applySyncResult);
+
     m_catalogThread->start();
     requestCatalogRefresh();
+    // Queued behind the first refresh, which registers the servers' roots.
+    syncMediaServers();
+    m_remoteSyncTimer.start();
+}
+
+void ApplicationController::syncMediaServers()
+{
+    if (m_catalogThread == nullptr || !m_catalogThread->isRunning()) {
+        return;
+    }
+    const QVector<RemoteEndpoint> endpoints = m_servers.endpoints();
+    if (endpoints.isEmpty()) {
+        return;
+    }
+    QVector<LocalProfileRef> profiles;
+    if (m_profiles.storageError().isEmpty()) {
+        for (const Profile &profile : m_profiles.profiles()) {
+            profiles.push_back(LocalProfileRef{.id = profile.id, .name = profile.name});
+        }
+    }
+    emit remoteSyncRequested(endpoints, profiles);
+}
+
+RemoteServers *ApplicationController::servers()
+{
+    return &m_servers;
+}
+
+CloudLibrary *ApplicationController::cloud()
+{
+    return &m_cloud;
 }
 
 void ApplicationController::publishProjection()
@@ -875,7 +955,8 @@ LibraryRootPaths ApplicationController::effectiveLibraryRootPaths() const
             tvShows.push_back(root);
         }
     }
-    return {.movies = effectiveLibraryRoots(), .tvShows = tvShows};
+    return {.movies = effectiveLibraryRoots(), .tvShows = tvShows,
+            .servers = m_servers.enabledIds()};
 }
 
 void ApplicationController::playLocalFile(const QString &path)
@@ -933,7 +1014,9 @@ bool ApplicationController::isRefusedLooseFile(const QString &canonicalPath,
     if (!m_hiddenFiles) {
         m_hiddenFiles.emplace();
         for (const MediaItem &item : std::as_const(m_projection)) {
-            if (!profileAllows(item)) {
+            // A media server's title is no file here, so no loose file can
+            // be a second name for it.
+            if (!profileAllows(item) && !item.isRemote()) {
                 m_hiddenFiles->titles.push_back({.libraryRootId = item.libraryRootId,
                                                  .catalogPath = item.absolutePath,
                                                  .canonicalPath = {}});
@@ -1025,6 +1108,11 @@ void ApplicationController::playMediaId(const QString &mediaId, bool fromStart)
         return;
     }
 
+    if (item->isRemote()) {
+        playRemote(*item, fromStart);
+        return;
+    }
+
     const QFileInfo file(item->absolutePath);
     if (!file.isFile() || !file.isReadable()) {
         raiseError(QStringLiteral("Title unavailable"),
@@ -1047,15 +1135,98 @@ void ApplicationController::playMediaId(const QString &mediaId, bool fromStart)
     }
 }
 
+void ApplicationController::playRemote(const MediaItem &item, bool fromStart)
+{
+    const ServerConfig *server = m_servers.config(item.remoteServerId);
+    if (server == nullptr || !server->enabled) {
+        raiseError(QStringLiteral("Title unavailable"),
+                   QStringLiteral("%1 is on a media server that is switched off or removed.")
+                       .arg(item.title));
+        return;
+    }
+    if (!m_servers.reachable(item.remoteServerId)) {
+        // Nothing is asked of the server here: the last sync already learned
+        // it is away, and a request now could only wait for its timeout.
+        raiseError(QStringLiteral("Media server unreachable"),
+                   QStringLiteral("%1 cannot be reached right now. %2 plays when it answers "
+                                  "again, from where you left it.")
+                       .arg(server->name, item.title));
+        return;
+    }
+    const QUrl streamUrl = remote::apiUrl(server->baseUrl,
+                                          QStringLiteral("stream/") + remote::segment(item.remoteId));
+    const QByteArray token = m_servers.token(item.remoteServerId);
+    stream_access::grant(streamUrl, stream_access::Access{.authorization = "Bearer " + token,
+                                                          .subtitles = {}});
+    const QString subtitle = item.isEpisode()
+        ? QStringLiteral("%1 \u00B7 %2").arg(item.episodeLabel(), item.displayEpisodeTitle())
+        : QString();
+    m_player.prepareStream(streamUrl, item.isEpisode() ? item.showName : item.title, item.id,
+                           fromStart ? 0 : item.resumePositionMs, subtitle,
+                           storyStartFor(item, fromStart));
+    emit playerArtworkUrlChanged();
+    if (m_navigation.route() != NavigationController::Route::Player) {
+        m_navigation.openPlayer(item.id);
+    }
+
+    // The sidecar subtitles the server lists join the stream when the list
+    // arrives; the film does not wait for it.
+    const QUrl base = server->baseUrl;
+    const QString remoteId = item.remoteId;
+    remote::send(m_network, this,
+                 remote::Request{.verb = "GET",
+                                 .url = remote::apiUrl(base, QStringLiteral("subtitles/")
+                                                                 + remote::segment(remoteId)),
+                                 .token = token,
+                                 .timeoutMs = 8'000},
+                 [streamUrl, base, remoteId](const remote::Reply &reply) {
+                     if (!reply.ok()) {
+                         return;
+                     }
+                     QVector<stream_access::Subtitle> subtitles;
+                     for (const remote::Subtitle &listed :
+                          remote::parseSubtitles(QJsonValue(reply.json()))) {
+                         subtitles.push_back(stream_access::Subtitle{
+                             .url = remote::apiUrl(base, QStringLiteral("subtitles/%1/%2.srt")
+                                                             .arg(remote::segment(remoteId),
+                                                                  listed.key)),
+                             .title = listed.label,
+                             .language = listed.language});
+                     }
+                     stream_access::addSubtitles(streamUrl, subtitles);
+                 });
+}
+
+bool ApplicationController::canOpen(const MediaItem &item) const
+{
+    if (item.isRemote()) {
+        return m_servers.reachable(item.remoteServerId);
+    }
+    const PlayableFileCheck readable =
+        m_playableFileCheck ? m_playableFileCheck : PlayableFileCheck(isPlayableFile);
+    return readable(item.absolutePath);
+}
+
 std::optional<PlayerController::StoryStart>
 ApplicationController::storyStartFor(const MediaItem &item, bool fromStart)
 {
     if (item.isEpisode()) {
         return std::nullopt;
     }
-    const std::shared_ptr<const story::BranchingFilm> film = story::BranchingFilm::bandersnatch();
-    if (!film || !film->matchesTitle(item.title, item.year)) {
-        return std::nullopt;
+    std::shared_ptr<const story::BranchingFilm> film;
+    // A media server's story map, cached by the last sync, plays its title.
+    if (item.isRemote() && item.remoteStory) {
+        QFile cached(RemoteSync::storyMapPath(AppPaths::remoteArtworkDirectory(),
+                                              item.remoteServerId, item.remoteId));
+        if (cached.open(QIODevice::ReadOnly)) {
+            film = story::BranchingFilm::fromJson(cached.read(4LL * 1024 * 1024));
+        }
+    }
+    if (!film) {
+        film = story::BranchingFilm::bandersnatch();
+        if (!film || !film->matchesTitle(item.title, item.year)) {
+            return std::nullopt;
+        }
     }
     PlayerController::StoryStart start{film, std::nullopt};
     // Beginning (and the HUD's Restart) is a fresh story; Play and Resume
@@ -1084,8 +1255,6 @@ void ApplicationController::playSomething()
     // last guard should one reach here. The first few candidates on reachable
     // roots are tried, which bounds the stats on the roots left.
     constexpr int kMaxCandidatesTried = 5;
-    const PlayableFileCheck readable =
-        m_playableFileCheck ? m_playableFileCheck : PlayableFileCheck(isPlayableFile);
     const QStringList candidates = m_homeRows.playSomethingCandidates();
     int tried = 0;
     for (const QString &candidate : candidates) {
@@ -1097,7 +1266,7 @@ void ApplicationController::playSomething()
             continue;
         }
         ++tried;
-        if (readable(item->absolutePath)) {
+        if (canOpen(*item)) {
             playMediaId(item->id);
             return;
         }
@@ -1134,8 +1303,13 @@ bool ApplicationController::playNextEpisode(const QString &mediaId)
     if (!next) {
         return false;
     }
-    const QFileInfo file(next->absolutePath);
-    if (!file.isFile() || !file.isReadable()) {
+    if (next->isRemote()) {
+        // playMediaId says why, when the server is away.
+        if (!m_servers.reachable(next->remoteServerId)) {
+            playMediaId(nextId);
+            return false;
+        }
+    } else if (const QFileInfo file(next->absolutePath); !file.isFile() || !file.isReadable()) {
         // The viewer pressed Next or Play Now, or the file ended: say why
         // nothing started, as Play does for the same file.
         raiseError(QStringLiteral("Title unavailable"),

@@ -96,6 +96,21 @@ struct MediaItem
     std::optional<double> episodeVoteAverage{};
     QString tmdbEpisodeStillAbsolutePath{};
 
+    // A title a media server streams (`src/remote/`), not a file under a
+    // local root: the server's catalog id for it and the server it came from.
+    // Empty for a local file. A remote title has no `absolutePath`; its
+    // artwork paths name copies cached on this machine.
+    QString remoteServerId{};
+    QString remoteId{};
+    // The maturity level (0 Kids .. 3 Adult) the server classified the title
+    // at, or -1 when it named none. `content_policy::maturityOf` takes the
+    // stricter of this and its own reading of the title.
+    int remoteMaturity{-1};
+    // The server serves a branching story map for the title.
+    bool remoteStory{false};
+
+    [[nodiscard]] bool isRemote() const { return !remoteServerId.isEmpty(); }
+
     [[nodiscard]] bool isEpisode() const { return !showName.isEmpty(); }
     [[nodiscard]] bool isMovie() const { return showName.isEmpty(); }
 

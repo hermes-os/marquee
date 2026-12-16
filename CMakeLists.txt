@@ -85,11 +85,13 @@ qt_add_qml_module(marquee_core
         qml/components/SettingsFolderList.qml
         qml/components/SettingsSlider.qml
         qml/components/SettingsSwitch.qml
+        qml/components/ServerEditor.qml
         qml/components/ShowCardRow.qml
         qml/components/Sidebar.qml
         qml/components/SoftShadow.qml
         qml/components/StoryChoiceOverlay.qml
         qml/components/TransitionLoading.qml
+        qml/screens/CloudScreen.qml
         qml/screens/DetailsScreen.qml
         qml/screens/HomeScreen.qml
         qml/screens/MoviesScreen.qml
@@ -116,6 +118,7 @@ qt_add_qml_module(marquee_core
         src/catalog/CatalogDatabase.cpp
         src/catalog/CatalogStore.hpp
         src/catalog/CatalogStore.cpp
+        src/catalog/CatalogStoreRemote.cpp
         src/catalog/CatalogWorker.hpp
         src/catalog/CatalogWorker.cpp
         src/catalog/LibraryRoot.hpp
@@ -124,6 +127,7 @@ qt_add_qml_module(marquee_core
         src/catalog/MediaItem.hpp
         src/catalog/MetadataStore.hpp
         src/catalog/MetadataStore.cpp
+        src/catalog/RemoteTitle.hpp
         src/catalog/TitleMetadata.hpp
 
         src/metadata/ArtworkCache.hpp
@@ -189,6 +193,8 @@ qt_add_qml_module(marquee_core
         src/playback/PlayerController.cpp
         src/playback/SeekScrubber.hpp
         src/playback/SeekScrubber.cpp
+        src/playback/StreamAccess.hpp
+        src/playback/StreamAccess.cpp
         src/playback/SubtitleDiscovery.hpp
         src/playback/SubtitleDiscovery.cpp
         src/playback/TrackSelection.hpp
@@ -198,6 +204,19 @@ qt_add_qml_module(marquee_core
         src/profiles/ContentPolicy.cpp
         src/profiles/ProfileStore.hpp
         src/profiles/ProfileStore.cpp
+
+        src/remote/ApiClient.hpp
+        src/remote/ApiClient.cpp
+        src/remote/CloudLibrary.hpp
+        src/remote/CloudLibrary.cpp
+        src/remote/MediaApi.hpp
+        src/remote/MediaApi.cpp
+        src/remote/RemoteServers.hpp
+        src/remote/RemoteServers.cpp
+        src/remote/RemoteSync.hpp
+        src/remote/RemoteSync.cpp
+        src/remote/ServerStore.hpp
+        src/remote/ServerStore.cpp
 
         src/search/SearchSession.hpp
         src/search/SearchSession.cpp
@@ -241,6 +260,7 @@ target_include_directories(marquee_core PRIVATE
     src/navigation
     src/playback
     src/profiles
+    src/remote
     src/search
     src/settings
     src/ui

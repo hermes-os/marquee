@@ -13,18 +13,31 @@ Rectangle {
 
     // The folders as configured, in the order the scan reported them.
     property var roots: []
+    // The media servers (by name) the last sync could not reach. Their
+    // titles stay listed; the notice says why they do not play.
+    property var servers: []
     property bool leanBack: false
 
+    readonly property var entries: root.roots.concat(root.servers)
     // How many folders are named before the rest are counted.
     readonly property int listedLimit: 3
-    readonly property var listed: root.roots.slice(0, root.listedLimit)
-    readonly property int more: Math.max(0, root.roots.length - root.listedLimit)
+    readonly property var listed: root.entries.slice(0, root.listedLimit)
+    readonly property int more: Math.max(0, root.entries.length - root.listedLimit)
 
-    readonly property string title: root.roots.length === 1
-        ? qsTr("Library folder not available")
-        : qsTr("%1 library folders not available").arg(root.roots.length)
-    readonly property string hint:
+    readonly property string title: root.roots.length === 0
+        ? (root.servers.length === 1
+           ? qsTr("Media server unreachable")
+           : qsTr("%1 media servers unreachable").arg(root.servers.length))
+        : (root.roots.length === 1
+           ? qsTr("Library folder not available")
+           : qsTr("%1 library folders not available").arg(root.roots.length))
+    readonly property string folderHint:
         qsTr("Plug the drive in and rescan in Settings, or change the library folders in Settings.")
+    readonly property string serverHint:
+        qsTr("Its titles and your progress are kept, and play again when it answers. Check the server or the network in Settings.")
+    readonly property string hint: root.roots.length > 0 && root.servers.length > 0
+        ? root.folderHint + " " + root.serverHint
+        : (root.roots.length > 0 ? root.folderHint : root.serverHint)
     // The whole notice as one string, for assistive technology and for tests.
     readonly property string text: {
         const lines = [root.title].concat(root.listed)
@@ -60,7 +73,7 @@ Rectangle {
             id: glyph
             objectName: "libraryNoticeGlyph"
 
-            symbol: "externaldrive"
+            symbol: root.roots.length === 0 && root.servers.length > 0 ? "network" : "externaldrive"
             pointSize: Theme.scaled(20, 28, root.leanBack)
             color: Theme.accentSecondary
         }

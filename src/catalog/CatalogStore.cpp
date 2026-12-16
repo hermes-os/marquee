@@ -337,6 +337,36 @@ QVector<LibraryRoot> CatalogStore::registerRoots(const LibraryRootPaths &paths)
     registerUnder(paths.tvShows, LibraryRoot::Role::TvShows);
     registerUnder(paths.movies, LibraryRoot::Role::Movies);
 
+    // A media server's root carries the server's own id, so its rows and
+    // their progress follow the server through a change of address.
+    for (const QString &serverId : paths.servers) {
+        const QString path = remoteRootPath(serverId);
+        if (serverId.trimmed().isEmpty() || registered.contains(path)) {
+            continue;
+        }
+        registered.insert(path);
+        const auto existing = stored.constFind(path);
+        LibraryRoot root;
+        if (existing != stored.constEnd()) {
+            root = *existing;
+        } else {
+            QSqlQuery insert = prepared(
+                database,
+                QStringLiteral("INSERT INTO library_roots (id, path, display_name, available) "
+                               "VALUES (?, ?, ?, 0)"));
+            insert.addBindValue(serverId);
+            insert.addBindValue(path);
+            insert.addBindValue(QStringLiteral("Media server"));
+            executeOrThrow(insert);
+            root = LibraryRoot{.id = serverId,
+                               .path = path,
+                               .displayName = QStringLiteral("Media server"),
+                               .available = false};
+        }
+        root.role = LibraryRoot::Role::Remote;
+        roots.push_back(root);
+    }
+
     m_knownRoots = roots;
     return m_knownRoots;
 }
@@ -458,6 +488,7 @@ QVector<MediaItem> CatalogStore::projection(const QVector<LibraryRoot> &roots,
     }
 
     MetadataStore::attach(m_database.connection(), items, m_metadataCache);
+    attachRemote(items);
     return items;
 }
 

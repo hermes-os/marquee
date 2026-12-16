@@ -296,7 +296,25 @@ QStringList displayGenresOf(const MediaItem &item)
     return allGeneric && !local.isEmpty() ? uniqueGenres(remote + local) : remote;
 }
 
+namespace
+{
+int classifiedMaturityOf(const MediaItem &item);
+}
+
 int maturityOf(const MediaItem &item)
+{
+    const int classified = classifiedMaturityOf(item);
+    // A media server classifies its titles with the same rule over what its
+    // copy of the title knows, which can be more than reached this catalog.
+    // The stricter answer wins, so a title that reached the catalog with less
+    // metadata can never be admitted to a profile the server keeps it from.
+    return item.remoteMaturity >= 0 ? std::max(classified, std::min(item.remoteMaturity, 3))
+                                    : classified;
+}
+
+namespace
+{
+int classifiedMaturityOf(const MediaItem &item)
 {
     using Maturity = ProfileStore::Maturity;
 
@@ -365,6 +383,7 @@ int maturityOf(const MediaItem &item)
         return static_cast<int>(Maturity::Family);
     }
     return static_cast<int>(hasMature ? Maturity::Adult : Maturity::Teen);
+}
 }
 
 bool allows(int profileMaturity, const MediaItem &item)

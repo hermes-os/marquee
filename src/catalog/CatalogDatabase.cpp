@@ -353,7 +353,66 @@ struct Migration
          // from fetched_at (when the stored data was fetched), so only a failed
          // rematch makes the title wait before the next try. Null until then.
          {QStringLiteral("ALTER TABLE title_metadata "
-                         "ADD COLUMN rematch_attempted_at TEXT")}}
+                         "ADD COLUMN rematch_attempted_at TEXT")}},
+        {9,
+         // Media servers (src/remote/). A server is a library root whose id is
+         // the server's id in settings and whose path is
+         // `marquee-remote:<id>`; its titles are ordinary media_items rows, so
+         // watch progress, the projection and every surface treat them like
+         // files. What only a remote title has lives here and goes with its
+         // row. No token or address is stored in the catalog: those stay in
+         // the config directory (`servers.json`, `server-tokens.json`).
+         //
+         // maturity_level is the server's own classification, NULL when it
+         // gave none. The *_cache columns name the artwork copies cached
+         // under the remote artwork directory, NULL until a copy exists.
+         // subtitles holds a list the catalog carried inline, '' when the
+         // player must ask for it.
+         {QStringLiteral(R"SQL(
+            CREATE TABLE remote_titles (
+                media_id TEXT PRIMARY KEY NOT NULL,
+                server_id TEXT NOT NULL,
+                remote_id TEXT NOT NULL,
+                maturity_level INTEGER,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                direct_play INTEGER NOT NULL DEFAULT 1,
+                story INTEGER NOT NULL DEFAULT 0,
+                overview TEXT,
+                genres TEXT NOT NULL DEFAULT '[]',
+                certification TEXT,
+                rating REAL,
+                director TEXT,
+                cast_json TEXT NOT NULL DEFAULT '[]',
+                collection TEXT,
+                episode_overview TEXT,
+                air_date TEXT,
+                has_poster INTEGER NOT NULL DEFAULT 0,
+                has_fanart INTEGER NOT NULL DEFAULT 0,
+                has_thumb INTEGER NOT NULL DEFAULT 0,
+                poster_cache TEXT,
+                fanart_cache TEXT,
+                thumb_cache TEXT,
+                subtitles TEXT NOT NULL DEFAULT '',
+                UNIQUE (server_id, remote_id),
+                FOREIGN KEY (media_id)
+                    REFERENCES media_items(id)
+                    ON DELETE CASCADE
+            )
+         )SQL"),
+          QStringLiteral(
+              "CREATE INDEX remote_titles_server_idx ON remote_titles(server_id)"),
+          // Where the last catalog sync of each server left off, so the next
+          // one asks only for what changed.
+          QStringLiteral(R"SQL(
+            CREATE TABLE remote_sync (
+                server_id TEXT PRIMARY KEY NOT NULL,
+                catalog_cursor TEXT,
+                synced_at TEXT,
+                FOREIGN KEY (server_id)
+                    REFERENCES library_roots(id)
+                    ON DELETE CASCADE
+            )
+         )SQL")}}
     };
 }
 }

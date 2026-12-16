@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
+#include <QVariantMap>
 #include <QVector>
 
 #include <memory>
@@ -10,6 +12,7 @@
 #include "catalog/LibraryRoot.hpp"
 #include "catalog/MediaItem.hpp"
 #include "metadata/MetadataEnrichment.hpp"
+#include "remote/RemoteSync.hpp"
 
 class CatalogStore;
 
@@ -64,6 +67,17 @@ public slots:
     /// request in flight.
     void metadataSwitchChanged(bool enabled);
 
+    /// Syncs every endpoint with the catalog (`RemoteSync`), matching
+    /// `profiles` to the servers' profiles for watch state. Returns at once;
+    /// each server answers with `remoteSyncFinished`, and a projection is
+    /// published again whenever a server's rows changed.
+    void syncRemote(const QVector<RemoteEndpoint> &endpoints,
+                    const QVector<LocalProfileRef> &profiles);
+    /// The viewer removed a media server: its titles, their progress, its
+    /// cached artwork and story maps go, and the projection is published
+    /// again.
+    void forgetRemoteServer(const QString &serverId);
+
 signals:
     void refreshStarted();
     /// The end of a `refresh`, with the profile whose progress it carries and
@@ -94,11 +108,14 @@ signals:
     void watchHistoryCleared();
     /// A background TMDB run ended; carries what it did.
     void metadataRunFinished(MetadataEnrichment::Summary summary);
+    /// A media server sync ended (`RemoteSync::syncFinished`).
+    void remoteSyncFinished(QString serverId, QVariantMap result);
 
 private:
     void startMetadataRun(const LibraryRootPaths &rootPaths);
     void reloadAfterMetadata();
     CatalogStore &store();
+    RemoteSync &remoteSync();
 
     QString m_catalogPath;
     MetadataSetup m_metadataSetup;
@@ -108,4 +125,10 @@ private:
     std::unique_ptr<MetadataEnrichment> m_enrichment;
     LibraryRootPaths m_lastRootPaths;
     QString m_activeProfileId;
+    QString m_remoteArtworkDirectory;
+    // Made on this worker's thread by the first sync, after the store.
+    std::unique_ptr<RemoteSync> m_remote;
+    // Gathers a server sync's many small changes (each cached image) into
+    // one republished projection.
+    QTimer m_remoteReload;
 };

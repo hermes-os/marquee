@@ -253,6 +253,33 @@ Focus-chrome facts established by the poster-card work, covered by
   (`QSaveFile`); a corrupt file loses only story places. QML
   (`StoryChoiceOverlay.qml`) shows the session's choice and timer and sends
   keys and clicks back to it; it decides nothing.
+- Media servers (`src/remote`) are not in the starter design. A server is a
+  library root of its own (`Role::Remote`, id = the server's id, path
+  `marquee-remote:<id>`), and each of its titles is an ordinary `media_items`
+  row with id `r:<server>:<title>`, so watch progress, Home's rows, search,
+  Play Something and the Kids rule treat it as they treat a file. What only a
+  remote title has (the server's maturity, metadata, artwork flags, cached
+  artwork names) is in migration 9's `remote_titles`; `remote_sync` keeps each
+  server's catalog cursor. Neither holds an address or a token: addresses are
+  in `servers.json` and tokens in `server-tokens.json` (owner-only, written
+  with `QSaveFile`) beside `marquee.ini` (`ServerStore`). `remote::` in
+  `MediaApi` reads and writes both spellings of `/api/v1` (Marquee's server
+  and Tape Machine's) as plain functions with no I/O; nothing above it knows
+  which answered. `RemoteSync` runs on the catalog worker thread with
+  asynchronous `QNetworkAccessManager` requests, each bounded by a transfer
+  timeout and an overall deadline: capabilities, the catalog (full, or a delta
+  from the cursor), artwork and story maps into the cache, then watch state
+  both ways merged by `updated_at`, and later progress pushed after a short
+  delay. A failed request or an unreadable library on the server removes
+  nothing. Content policy takes the stricter of the server's maturity and the
+  local classification. Playback hands libmpv the plain stream URL; the
+  `Authorization` header is an option set on the handle for that load
+  (`stream_access`, one grant at a time, never in QML, a URL or a log), and the
+  server's subtitles are added with asynchronous `sub-add` because libmpv
+  downloads inside the command. `RemoteServers` is Settings' list (add, pair
+  with a code or a token, test, switch off, remove); `CloudLibrary` is the
+  Cloud Library route, offered only for a connected, unrestricted server that
+  reports `cloud_library` and a profile that is not Kids.
 - One codebase builds on Linux, macOS and Windows. libmpv is found through
   `cmake/Mpv.cmake` (pkg-config, or `MPV_ROOT` for an unpacked archive), the
   scene graph is OpenGL everywhere because libmpv renders into Qt Quick's GL

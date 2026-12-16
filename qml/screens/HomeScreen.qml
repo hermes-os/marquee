@@ -32,6 +32,10 @@ FocusScope {
     // folders are missing for as long as they are. Plain like `scanning`, so a
     // test can hold the surface in the state.
     property var unavailableRoots: appController.unavailableLibraryRoots
+    // The media servers the last sync could not reach. Unlike a missing
+    // folder, their titles stay on every surface (their artwork is cached on
+    // this machine), so the notice only says why playing them waits.
+    property var unreachableServers: appController.servers.unreachableNames
 
     // HomeDetailView.swift:191 and :385-386 count the projection itself rather
     // than any composed row.
@@ -57,7 +61,8 @@ FocusScope {
     // Above the hero, and the first thing of the page, while any folder is
     // missing and something else is left to show. An empty Home puts the same
     // notice in its empty state instead.
-    readonly property bool hasNotice: root.hasContent && root.unavailableRoots.length > 0
+    readonly property bool hasNotice: root.hasContent
+        && (root.unavailableRoots.length > 0 || root.unreachableServers.length > 0)
     readonly property real noticeBlock: root.hasNotice
         ? libraryNotice.height + Theme.scaled(12, 20, root.leanBack)
         : 0
@@ -157,6 +162,7 @@ FocusScope {
                 height: implicitHeight
                 visible: root.hasNotice
                 roots: root.unavailableRoots
+                servers: root.unreachableServers
                 leanBack: root.leanBack
             }
 
@@ -807,9 +813,10 @@ FocusScope {
         LibraryNotice {
             objectName: "libraryEmptyNotice"
             width: parent.width
-            visible: root.unavailableRoots.length > 0
+            visible: root.unavailableRoots.length > 0 || root.unreachableServers.length > 0
             height: visible ? implicitHeight : 0
             roots: root.unavailableRoots
+            servers: root.unreachableServers
             leanBack: root.leanBack
         }
     }

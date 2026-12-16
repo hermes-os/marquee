@@ -93,6 +93,21 @@ QString AppPaths::thumbnailCacheDirectory()
     return QDir(cacheDirectory()).filePath(QStringLiteral("thumbnails"));
 }
 
+QString AppPaths::serversFile()
+{
+    return QDir(configDirectory()).filePath(QStringLiteral("servers.json"));
+}
+
+QString AppPaths::serverTokensFile()
+{
+    return QDir(configDirectory()).filePath(QStringLiteral("server-tokens.json"));
+}
+
+QString AppPaths::remoteArtworkDirectory()
+{
+    return QDir(cacheDirectory()).filePath(QStringLiteral("remote"));
+}
+
 void AppPaths::ensureDirectories()
 {
     const QStringList paths{
@@ -100,7 +115,8 @@ void AppPaths::ensureDirectories()
         dataDirectory(),
         cacheDirectory(),
         artworkCacheDirectory(),
-        thumbnailCacheDirectory()
+        thumbnailCacheDirectory(),
+        remoteArtworkDirectory()
     };
 
     for (const QString &path : paths) {

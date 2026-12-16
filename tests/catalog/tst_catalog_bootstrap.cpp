@@ -22,6 +22,9 @@
 
 namespace
 {
+// Migration 9 (media servers) is the latest.
+constexpr int kCurrentSchemaVersion = 9;
+
 constexpr auto insertMoviesRoot =
     "INSERT INTO library_roots (id, path, display_name) "
     "VALUES ('root-1', '/fixtures/movies', 'Movies')";
@@ -51,6 +54,14 @@ bool execute(CatalogDatabase &catalog, const QString &sql)
         return -1;
     }
     return query.value(0).toInt();
+}
+
+/// What migration 9 added, dropped, so a migrated catalog stands for an
+/// older one again.
+[[nodiscard]] bool dropMigrationNine(CatalogDatabase &catalog)
+{
+    return execute(catalog, QStringLiteral("DROP TABLE remote_sync"))
+        && execute(catalog, QStringLiteral("DROP TABLE remote_titles"));
 }
 
 [[nodiscard]] QStringList tableNames(CatalogDatabase &catalog)
@@ -260,9 +271,10 @@ private slots:
         catalog.migrate();
 
         QVERIFY(QFileInfo::exists(path));
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(tableNames(catalog),
                  QStringList({"episode_metadata", "library_roots", "media_items",
+                                      "remote_sync", "remote_titles",
                                       "title_cast", "title_keyword", "title_metadata",
                                       "watch_progress"}));
     }
@@ -281,7 +293,7 @@ private slots:
         CatalogDatabase reopened(path);
         reopened.migrate();
 
-        QCOMPARE(schemaVersionOf(reopened), 8);
+        QCOMPARE(schemaVersionOf(reopened), kCurrentSchemaVersion);
         QCOMPARE(rowCount(reopened, "library_roots"), 1);
     }
 
@@ -419,9 +431,10 @@ private slots:
         }
 
         CatalogDatabase catalog(path);
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(tableNames(catalog),
                  QStringList({"episode_metadata", "library_roots", "media_items",
+                                      "remote_sync", "remote_titles",
                                       "title_cast", "title_keyword", "title_metadata",
                                       "watch_progress"}));
     }
@@ -458,15 +471,17 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate();
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(tableNames(catalog),
                  QStringList({"episode_metadata", "library_roots", "media_items",
+                                      "remote_sync", "remote_titles",
                                       "title_cast", "title_keyword", "title_metadata",
                                       "watch_progress"}));
         QCOMPARE(
             indexNames(catalog),
             QStringList({"media_items_root_idx", "media_items_show_idx",
-                         "media_items_sort_title_idx", "watch_progress_media_idx"}));
+                         "media_items_sort_title_idx", "remote_titles_server_idx",
+                         "watch_progress_media_idx"}));
         QCOMPARE(rowCount(catalog, "library_roots"), 1);
         QCOMPARE(rowCount(catalog, "media_items"), 1);
 
@@ -490,6 +505,7 @@ private slots:
             // migration 7 adds, holding matched and unmatched titles.
             CatalogDatabase seeded(path);
             seeded.migrate();
+            QVERIFY(dropMigrationNine(seeded));
             QVERIFY(execute(seeded, "ALTER TABLE title_metadata DROP COLUMN matcher_version"));
             QVERIFY(execute(seeded, "ALTER TABLE title_metadata DROP COLUMN rematch_attempted_at"));
             QVERIFY(execute(seeded, "PRAGMA user_version = 6"));
@@ -503,7 +519,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate();
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "title_metadata"), 3);
         QSqlQuery query(catalog.connection());
         QVERIFY(query.exec("SELECT COUNT(*) FROM title_metadata WHERE matcher_version = 0"));
@@ -523,6 +539,7 @@ private slots:
             // migration 8 adds.
             CatalogDatabase seeded(path);
             seeded.migrate();
+            QVERIFY(dropMigrationNine(seeded));
             QVERIFY(execute(seeded, "ALTER TABLE title_metadata DROP COLUMN rematch_attempted_at"));
             QVERIFY(execute(seeded, "PRAGMA user_version = 7"));
             QVERIFY(execute(seeded,
@@ -534,7 +551,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate();
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QSqlQuery query(catalog.connection());
         QVERIFY(query.exec("SELECT tmdb_id, matcher_version, rematch_attempted_at "
                            "FROM title_metadata WHERE owner_key = 'movie-a'"));
@@ -601,7 +618,7 @@ private slots:
         }
 
         CatalogDatabase catalog(AppPaths::catalogFile());
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
     }
 
     void startupLoadsTheReadableFilesOfRootsWithUnreadableEntries()
@@ -693,7 +710,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate({QStringLiteral("main"), kids});
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "watch_progress"), 4);
         for (const QString &profile : {QStringLiteral("main"), kids}) {
             QCOMPARE(progressOf(catalog, profile, "item-1"),
@@ -745,7 +762,7 @@ private slots:
         CatalogDatabase reopened(path);
         reopened.migrate({QStringLiteral("main"), QStringLiteral("added")});
 
-        QCOMPARE(schemaVersionOf(reopened), 8);
+        QCOMPARE(schemaVersionOf(reopened), kCurrentSchemaVersion);
         QCOMPARE(rowCount(reopened, "watch_progress"), 2);
         QCOMPARE(progressOf(reopened, "main", "item-1").at(0).toLongLong(), 1);
         QVERIFY(progressOf(reopened, "added", "item-1").isEmpty());
@@ -763,7 +780,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate();
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "watch_progress"), 0);
         QCOMPARE(rowCount(catalog, "watch_progress_v4_unowned"), 2);
         QCOMPARE(rowCount(catalog, "media_items"), 2);
@@ -796,7 +813,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate({QString()});
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "watch_progress_v4_unowned"), 2);
     }
 
@@ -812,7 +829,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate({odd, QStringLiteral("a")});
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "watch_progress"), 4);
         QCOMPARE(progressOf(catalog, odd, "item-1"),
                  (QVariantList{600000, 7200000, 0}));
@@ -833,7 +850,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate();
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "watch_progress"), 0);
     }
 
@@ -859,7 +876,7 @@ private slots:
 
         QVERIFY(execute(catalog, "DROP TABLE watch_progress_v5"));
         catalog.migrate({QStringLiteral("main")});
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "watch_progress"), 2);
     }
 
@@ -868,7 +885,8 @@ private slots:
     // catalog gives that exact shape without restating migrations 1 to 5.
     static bool downgradeToVersionFive(CatalogDatabase &catalog)
     {
-        return execute(catalog, "DROP TRIGGER media_items_metadata_cleanup")
+        return dropMigrationNine(catalog)
+            && execute(catalog, "DROP TRIGGER media_items_metadata_cleanup")
             && execute(catalog, "DROP TABLE title_cast")
             && execute(catalog, "DROP TABLE title_keyword")
             && execute(catalog, "DROP TABLE title_metadata")
@@ -897,7 +915,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate({QStringLiteral("main")});
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "library_roots"), 1);
         QCOMPARE(rowCount(catalog, "media_items"), 1);
         QCOMPARE(progressOf(catalog, "main", "item-1"), (QVariantList{600000, 7200000, 0}));
@@ -918,7 +936,7 @@ private slots:
         CatalogDatabase catalog(path);
         catalog.migrate({QStringLiteral("main")});
 
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "media_items"), 2);
         QCOMPARE(progressOf(catalog, "main", "item-1"), (QVariantList{600000, 7200000, 0}));
         QVERIFY(tableNames(catalog).contains("title_metadata"));
@@ -950,7 +968,7 @@ private slots:
 
         QVERIFY(execute(catalog, "DROP TABLE title_keyword"));
         catalog.migrate({QStringLiteral("main")});
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "media_items"), 1);
     }
 
@@ -998,7 +1016,7 @@ private slots:
         }
 
         CatalogDatabase catalog(AppPaths::catalogFile());
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         QCOMPARE(rowCount(catalog, "media_items"), 2);
         QCOMPARE(rowCount(catalog, "watch_progress_v4_unowned"), 2);
     }
@@ -1022,7 +1040,7 @@ private slots:
 
         QCOMPARE(profileIds.size(), 2);
         CatalogDatabase catalog(AppPaths::catalogFile());
-        QCOMPARE(schemaVersionOf(catalog), 8);
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
         for (const QString &profile : profileIds) {
             QCOMPARE(progressOf(catalog, profile, "item-1"),
                      (QVariantList{600000, 7200000, 0}));

@@ -1,11 +1,13 @@
 #pragma once
 
 #include <QColor>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
 #include <QVector>
@@ -23,6 +25,10 @@
 #include "playback/AutoPlayPolicy.hpp"
 #include "playback/PlayerController.hpp"
 #include "profiles/ProfileStore.hpp"
+#include "remote/CloudLibrary.hpp"
+#include "remote/RemoteServers.hpp"
+#include "remote/RemoteSync.hpp"
+#include "remote/ServerStore.hpp"
 #include "search/SearchSession.hpp"
 #include "settings/SettingsSession.hpp"
 #include "settings/SettingsStore.hpp"
@@ -50,6 +56,11 @@ class ApplicationController final : public QObject
     Q_PROPERTY(SearchSession *search READ search CONSTANT)
     /// The Settings route's scan status, cache, and maintenance state.
     Q_PROPERTY(SettingsSession *settingsSession READ settingsSession CONSTANT)
+    /// The media servers Settings lists, and how each was last reached.
+    Q_PROPERTY(RemoteServers *servers READ servers CONSTANT)
+    /// Tape Machine's cloud library, present only for a connected server
+    /// that offers it and a profile that is not Kids.
+    Q_PROPERTY(CloudLibrary *cloud READ cloud CONSTANT)
     /// The profile the shell is showing, as `Marquee/Services/ProfileSession.swift:21`
     /// publishes `activeProfile`. Empty fields until a profile has been chosen.
     Q_PROPERTY(QString activeProfileId READ activeProfileId NOTIFY activeProfileChanged)
@@ -111,6 +122,8 @@ public:
     [[nodiscard]] ProfileStore *profiles();
     [[nodiscard]] SearchSession *search();
     [[nodiscard]] SettingsSession *settingsSession();
+    [[nodiscard]] RemoteServers *servers();
+    [[nodiscard]] CloudLibrary *cloud();
 
     [[nodiscard]] QString activeProfileId() const;
     [[nodiscard]] QString activeProfileName() const;
@@ -226,6 +239,9 @@ public:
     /// `LibraryState.swift:933-939`: forgets every resume point. The worker
     /// answers with a fresh projection and then `watchHistoryCleared`.
     void clearWatchHistory();
+    /// Syncs every enabled, paired media server with the catalog now. Runs
+    /// on the catalog worker's thread and returns at once.
+    Q_INVOKABLE void syncMediaServers();
 
 protected:
     /// Remote keys and pointer input anywhere in the application reset the
@@ -255,6 +271,9 @@ signals:
     void watchHistoryClearRequested(const QString &profileId);
     void watchHistoryCleared();
     void catalogProgressPersisted(QString mediaId, qint64 positionMs);
+    void remoteSyncRequested(const QVector<RemoteEndpoint> &endpoints,
+                             const QVector<LocalProfileRef> &profiles);
+    void remoteServerForgetRequested(const QString &serverId);
 
 private:
     [[nodiscard]] bool bootstrapCatalog();
@@ -314,6 +333,12 @@ private:
     /// from one that is simply gone.
     [[nodiscard]] std::optional<MediaItem> catalogItem(const QString &mediaId) const;
     void finishProfileExit(quint64 serial);
+    /// Plays a media server's title: its stream with this device's token,
+    /// and the subtitles the server lists for it once they arrive.
+    void playRemote(const MediaItem &item, bool fromStart);
+    /// Whether `item` can be opened now: a readable file, or a title of a
+    /// media server that the last sync reached.
+    [[nodiscard]] bool canOpen(const MediaItem &item) const;
 
     NavigationController m_navigation;
     SettingsStore m_settings;
@@ -325,6 +350,13 @@ private:
     ProfileStore m_profiles;
     SearchSession m_search;
     SettingsSession m_settingsSession;
+    ServerStore m_serverStore;
+    RemoteServers m_servers;
+    CloudLibrary m_cloud;
+    // Subtitle lists of media server streams.
+    QNetworkAccessManager m_network;
+    // Syncs the media servers now and then while the application runs.
+    QTimer m_remoteSyncTimer;
     // Each profile's place in each branching film.
     StoryStore m_stories;
     std::optional<Profile> m_activeProfile;

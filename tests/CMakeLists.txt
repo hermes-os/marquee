@@ -370,6 +370,7 @@ marquee_add_test(tst_metadata_models
 )
 
 # The standalone media server and the web client it serves.
+add_subdirectory(remote)
 # The server's process checks read /proc and signal processes: Linux only.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_subdirectory(server)

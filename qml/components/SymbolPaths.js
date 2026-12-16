@@ -1071,7 +1071,33 @@ function filmStack(context, s) {
     context.stroke()
 }
 
+// Two stacked server units, a media server reached over the network
+// (`server.rack`). Not an SF Symbol the released app drew; v3's own.
+function network(context, s) {
+    context.beginPath()
+    roundedRect(context, 0.12 * s, 0.18 * s, 0.76 * s, 0.28 * s, 0.05 * s)
+    roundedRect(context, 0.12 * s, 0.54 * s, 0.76 * s, 0.28 * s, 0.05 * s)
+    context.stroke()
+    context.beginPath()
+    context.arc(0.26 * s, 0.32 * s, 0.035 * s, 0, 2 * Math.PI)
+    context.arc(0.26 * s, 0.68 * s, 0.035 * s, 0, 2 * Math.PI)
+    context.fill()
+}
+
+// A cloud outline, the Cloud Library (`cloud`).
+function cloud(context, s) {
+    context.beginPath()
+    context.moveTo(0.26 * s, 0.74 * s)
+    context.arc(0.27 * s, 0.58 * s, 0.16 * s, Math.PI * 0.5, Math.PI * 1.35)
+    context.arc(0.47 * s, 0.42 * s, 0.20 * s, Math.PI * 1.10, Math.PI * 1.85)
+    context.arc(0.70 * s, 0.56 * s, 0.18 * s, Math.PI * 1.45, Math.PI * 0.5)
+    context.closePath()
+    context.stroke()
+}
+
 var painters = {
+    "network": network,
+    "cloud": cloud,
     "folder.fill": folderFill,
     "folder": folder,
     "folder.badge.questionmark": folderBadgeQuestionmark,

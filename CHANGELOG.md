@@ -6,6 +6,27 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- The desktop app streams from media servers beside local folders: a Marquee
+  server or a Tape Machine on the LAN, over Tailscale, or behind an HTTPS
+  tunnel. Settings has a Media Servers section to add one by its address,
+  pair it with the 6-digit code it shows (or a token made on the server), test
+  it, switch it off and remove it. Its titles, artwork, subtitles and
+  Bandersnatch's story map come over `/api/v1`, are kept in the catalog
+  (migration 9, which adds tables and changes no stored row) and show on Home,
+  Movies, TV Shows, Search and Play Something like local ones; they play by
+  streaming, and watch progress goes both ways, merged by time. A server that
+  stops answering never freezes the app or empties the library: its titles
+  stay listed, Home says which server is unreachable, a title asked to play
+  says so at once, and progress made meanwhile is sent when it answers. A Kids
+  profile sees a server's title only when both the server and this machine
+  allow it. The device token is kept in `server-tokens.json`, readable by its
+  owner alone, and sent only in a request header, never in a URL, the catalog
+  or a log.
+- With a Tape Machine that offers its cloud library, grown-up profiles get a
+  Cloud Library route: search by title (and year), request a result with one
+  press, and follow the download queue live; the library refreshes when a
+  download is added. Kids profiles and setups without such a server never
+  see it.
 - Marquee builds and packages on Linux (x86_64 and ARM64), macOS and Windows:
   libmpv is found on each system (`cmake/Mpv.cmake`), the app installs with a
   desktop entry, icon and AppStream file on Linux, and CPack makes a

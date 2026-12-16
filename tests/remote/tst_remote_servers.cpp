@@ -1,0 +1,295 @@
+#include <QtTest>
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+
+#include "remote/CloudLibrary.hpp"
+#include "remote/RemoteServers.hpp"
+#include "remote/ServerStore.hpp"
+#include "MockMediaApi.hpp"
+
+// Adding, pairing, testing, switching and removing media servers, and the
+// cloud library, against a real HTTP server in this process. Every request
+// is asynchronous: the event loop keeps turning while a server never answers.
+namespace
+{
+[[nodiscard]] QByteArray fileBytes(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+/// The longest the event loop went without running a 10 ms timer while
+/// `until` was false.
+template <typename Predicate>
+[[nodiscard]] qint64 longestStall(Predicate until, int timeoutMs)
+{
+    QElapsedTimer clock;
+    clock.start();
+    qint64 last = 0;
+    qint64 longest = 0;
+    QTimer ticker;
+    ticker.setInterval(10);
+    QObject::connect(&ticker, &QTimer::timeout, [&] {
+        const qint64 now = clock.elapsed();
+        longest = std::max(longest, now - last);
+        last = now;
+    });
+    ticker.start();
+    while (!until() && clock.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(1);
+    }
+    return longest;
+}
+}
+
+class RemoteServersTest final : public QObject
+{
+    Q_OBJECT
+
+private:
+    QTemporaryDir m_dir;
+    std::unique_ptr<ServerStore> m_store;
+    std::unique_ptr<RemoteServers> m_servers;
+
+    [[nodiscard]] QString serversFile() const { return m_dir.filePath(QStringLiteral("servers.json")); }
+    [[nodiscard]] QString tokensFile() const { return m_dir.filePath(QStringLiteral("server-tokens.json")); }
+
+    void fresh()
+    {
+        m_servers.reset();
+        m_store.reset();
+        QFile::remove(serversFile());
+        QFile::remove(tokensFile());
+        m_store = std::make_unique<ServerStore>(serversFile(), tokensFile());
+        m_servers = std::make_unique<RemoteServers>(m_store.get());
+        m_servers->setTimeoutForTest(1'500);
+    }
+
+    [[nodiscard]] QString status(const QString &id) const { return m_servers->state(id).status; }
+
+private slots:
+    void init() { fresh(); }
+
+    void rejectsWhatIsNotAnAddress()
+    {
+        QVERIFY(m_servers->addServer(QStringLiteral("ftp://media.example.com")).isEmpty());
+        QVERIFY(!m_servers->message().isEmpty());
+        QVERIFY(m_servers->addServer(QStringLiteral("   ")).isEmpty());
+        QCOMPARE(m_servers->rowCount(), 0);
+    }
+
+    // Add, pair with the code the server shows, and the token lands in its
+    // own owner-only file, never in the server list.
+    void pairsWithACode()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        QSignalSpy changed(m_servers.get(), &RemoteServers::serversChanged);
+        const QString id = m_servers->addServer(api.baseUrl(), QStringLiteral("Living Room"));
+        QVERIFY(!id.isEmpty());
+        QCOMPARE(m_servers->rowCount(), 1);
+        QVERIFY(m_servers->addServer(api.baseUrl()).isEmpty()); // the same one again
+        QTRY_COMPARE(status(id), QStringLiteral("unpaired"));
+        QVERIFY(m_servers->endpoints().isEmpty());
+
+        m_servers->startPairing(id);
+        QTRY_VERIFY(m_servers->message().contains(QStringLiteral("6-digit")));
+        QCOMPARE(api.requests(QStringLiteral("/api/v1/pair/start")).size(), 1);
+
+        m_servers->pairWithCode(id, QStringLiteral("12"));
+        QVERIFY(m_servers->message().contains(QStringLiteral("6 digits")));
+        m_servers->pairWithCode(id, QStringLiteral("111111"));
+        QTRY_VERIFY(m_servers->message().contains(QStringLiteral("not right")));
+        QVERIFY(m_store->token(id).isEmpty());
+
+        m_servers->pairWithCode(id, api.pairingCode);
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+        QCOMPARE(m_store->token(id), api.token);
+        const QJsonObject claim = QJsonDocument::fromJson(
+            api.requests(QStringLiteral("/api/v1/pair/claim")).constLast().body).object();
+        QCOMPARE(claim.value(QStringLiteral("pairing_id")).toString(), QStringLiteral("p-1"));
+        QVERIFY(changed.count() >= 2);
+        QCOMPARE(m_servers->endpoints().size(), 1);
+        QCOMPARE(m_servers->endpoints().first().token, api.token);
+
+        QVERIFY(!fileBytes(serversFile()).contains(api.token));
+        QVERIFY(fileBytes(tokensFile()).contains(api.token));
+#ifdef Q_OS_UNIX
+        QCOMPARE(QFile::permissions(tokensFile())
+                     & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup
+                        | QFileDevice::WriteOther),
+                 QFileDevice::Permissions());
+#endif
+        // A second store reads both files back.
+        ServerStore reread(serversFile(), tokensFile());
+        QCOMPARE(reread.servers().size(), 1);
+        QCOMPARE(reread.servers().first().name, QStringLiteral("Living Room"));
+        QCOMPARE(reread.token(id), api.token);
+    }
+
+    // Tape Machine makes codes on its own console; the device says so.
+    void tapeMachineCodesComeFromItsConsole()
+    {
+        MockMediaApi api;
+        api.tapeMachine = true;
+        QVERIFY(api.start());
+        const QString id = m_servers->addServer(api.baseUrl());
+        m_servers->startPairing(id);
+        QTRY_VERIFY(m_servers->message().contains(QStringLiteral("console")));
+        m_servers->setToken(id, QString::fromUtf8(api.token));
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+        QCOMPARE(m_servers->state(id).kind, QStringLiteral("tape-machine"));
+    }
+
+    // A server that never answers turns into a status line; the event loop
+    // never stops for it.
+    void deadTunnelNeverBlocks()
+    {
+        SilentServer silent;
+        QVERIFY(silent.start());
+        const QString id = m_servers->addServer(silent.baseUrl());
+        m_servers->setToken(id, QStringLiteral("mq_some_token_value"));
+        const qint64 stall = longestStall([&] { return status(id) == QLatin1String("unreachable"); },
+                                          15'000);
+        QCOMPARE(status(id), QStringLiteral("unreachable"));
+        QVERIFY2(stall < 250, qPrintable(QStringLiteral("event loop stalled %1 ms").arg(stall)));
+        QVERIFY(m_servers->unreachableNames().contains(QStringLiteral("127.0.0.1")));
+    }
+
+    void switchesOffAndRemoves()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        const QString id = m_servers->addServer(api.baseUrl());
+        m_servers->setToken(id, QString::fromUtf8(api.token));
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+        m_servers->setEnabled(id, false);
+        QCOMPARE(status(id), QStringLiteral("disabled"));
+        QVERIFY(m_servers->endpoints().isEmpty());
+        QVERIFY(m_servers->enabledIds().isEmpty());
+        QVERIFY(!m_servers->reachable(id));
+        m_servers->setEnabled(id, true);
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+
+        QSignalSpy removed(m_servers.get(), &RemoteServers::serverRemoved);
+        m_servers->removeServer(id);
+        QCOMPARE(removed.count(), 1);
+        QCOMPARE(m_servers->rowCount(), 0);
+        QVERIFY(m_store->token(id).isEmpty());
+        QVERIFY(!fileBytes(tokensFile()).contains(api.token));
+        // The server hears that this device is gone.
+        QTRY_COMPARE(api.requests(QStringLiteral("/api/v1/devices/self")).size(), 1);
+        QCOMPARE(api.requests(QStringLiteral("/api/v1/devices/self")).first().method, QByteArray("DELETE"));
+    }
+
+    // The cloud library appears for a connected Tape Machine and a profile
+    // that is not Kids, and nowhere else.
+    void cloudLibraryAppearsOnlyWhereAllowed()
+    {
+        MockMediaApi marquee;
+        QVERIFY(marquee.start());
+        CloudLibrary cloud(m_servers.get());
+        const QString plain = m_servers->addServer(marquee.baseUrl());
+        m_servers->setToken(plain, QString::fromUtf8(marquee.token));
+        QTRY_COMPARE(status(plain), QStringLiteral("online"));
+        QVERIFY(!cloud.available());
+
+        MockMediaApi tape;
+        tape.tapeMachine = true;
+        tape.cloudLibrary = true;
+        QVERIFY(tape.start());
+        const QString id = m_servers->addServer(tape.baseUrl(), QStringLiteral("Tape"));
+        m_servers->setToken(id, QString::fromUtf8(tape.token));
+        QTRY_VERIFY(cloud.available());
+        QCOMPARE(cloud.serverName(), QStringLiteral("Tape"));
+
+        cloud.setProfileRestricted(true);
+        QVERIFY(!cloud.available());
+        cloud.search(QStringLiteral("anything"));
+        QVERIFY(tape.requests(QStringLiteral("/api/v1/cloud/search")).isEmpty());
+        cloud.setProfileRestricted(false);
+        QVERIFY(cloud.available());
+
+        // A server that stops answering takes it away with it.
+        m_servers->applySyncResult(id, QVariantMap{{QStringLiteral("reachable"), false},
+                                                   {QStringLiteral("message"), QStringLiteral("gone")}});
+        QVERIFY(!cloud.available());
+    }
+
+    // Search with a year, one-select request, the live queue, cancel, and
+    // the refresh a finished ingest asks for, once.
+    void searchRequestAndQueue()
+    {
+        MockMediaApi tape;
+        tape.tapeMachine = true;
+        tape.cloudLibrary = true;
+        QVERIFY(tape.start());
+        tape.searchResults = QJsonArray{
+            QJsonObject{{QStringLiteral("name"), QStringLiteral("Heat")},
+                        {QStringLiteral("detail"), QStringLiteral("1995")},
+                        {QStringLiteral("size_bytes"), 4'000'000'000LL},
+                        {QStringLiteral("request"),
+                         QJsonObject{{QStringLiteral("kind"), QStringLiteral("movie")},
+                                     {QStringLiteral("title"), QStringLiteral("Heat")},
+                                     {QStringLiteral("year"), 1995},
+                                     {QStringLiteral("magnet"), QStringLiteral("magnet:?xt=urn:btih:00")}}}},
+            QJsonObject{{QStringLiteral("name"), QStringLiteral("Heat (other)")}}};
+        CloudLibrary cloud(m_servers.get());
+        cloud.setIntervalsForTest(50, 100);
+        const QString id = m_servers->addServer(tape.baseUrl());
+        m_servers->setToken(id, QString::fromUtf8(tape.token));
+        QTRY_VERIFY(cloud.available());
+
+        cloud.search(QStringLiteral("Heat 1995"));
+        QTRY_COMPARE(cloud.results().size(), 2);
+        const QString query = tape.requests(QStringLiteral("/api/v1/cloud/search")).constLast().query;
+        QVERIFY(query.contains(QStringLiteral("q=Heat")));
+        QVERIFY(query.contains(QStringLiteral("year=1995")));
+        QVERIFY(query.contains(QStringLiteral("kind=movie")));
+        QVERIFY(cloud.results().at(0).toMap().value(QStringLiteral("requestable")).toBool());
+        QVERIFY(!cloud.results().at(1).toMap().value(QStringLiteral("requestable")).toBool());
+
+        cloud.request(1);
+        QVERIFY(tape.requests(QStringLiteral("/api/v1/cloud/requests")).isEmpty());
+        cloud.request(0);
+        QTRY_COMPARE(tape.requests(QStringLiteral("/api/v1/cloud/requests")).size(), 1);
+        const QJsonObject sent = QJsonDocument::fromJson(
+            tape.requests(QStringLiteral("/api/v1/cloud/requests")).first().body).object();
+        QCOMPARE(sent.value(QStringLiteral("magnet")).toString(), QStringLiteral("magnet:?xt=urn:btih:00"));
+        QTRY_COMPARE(cloud.jobs().size(), 1);
+        QVERIFY(cloud.jobs().first().toMap().value(QStringLiteral("active")).toBool());
+
+        QSignalSpy finished(&cloud, &CloudLibrary::ingestFinished);
+        cloud.setWatching(true);
+        QJsonObject job = tape.jobs.first().toObject();
+        job.insert(QStringLiteral("state"), QStringLiteral("acquiring"));
+        job.insert(QStringLiteral("progress"), 0.5);
+        tape.jobs = QJsonArray{job};
+        QTRY_COMPARE(cloud.jobs().first().toMap().value(QStringLiteral("progress")).toDouble(), 0.5);
+        job.insert(QStringLiteral("state"), QStringLiteral("complete"));
+        job.insert(QStringLiteral("active"), false);
+        tape.jobs = QJsonArray{job};
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().first().toString(), id);
+        QTest::qWait(300);
+        QCOMPARE(finished.count(), 1);
+
+        // Cancel a second job.
+        cloud.request(0);
+        QTRY_COMPARE(cloud.jobs().size(), 2);
+        const QString second = cloud.jobs().first().toMap().value(QStringLiteral("id")).toString();
+        cloud.cancel(second);
+        QTRY_COMPARE(cloud.jobs().first().toMap().value(QStringLiteral("state")).toString(),
+                     QStringLiteral("cancelled"));
+        QCOMPARE(finished.count(), 1);
+    }
+};
+
+QTEST_GUILESS_MAIN(RemoteServersTest)
+#include "tst_remote_servers.moc"

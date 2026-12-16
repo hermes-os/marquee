@@ -105,6 +105,7 @@ ApplicationWindow {
             activeProfileAvatarIcon: appController.activeProfileAvatarIcon
             activeProfileAvatarColor: appController.activeProfileAvatarColor
             kidsMode: appController.kidsMode
+            cloudAvailable: appController.cloud.available
             onRouteActivated: route => appController.navigation.openRoute(route)
             onPlaySomethingActivated: appController.playSomething()
             onProfileActivated: appController.navigation.showProfilePicker()
@@ -139,6 +140,8 @@ ApplicationWindow {
                     case NavigationController.Shows: return showsComponent
                     case NavigationController.Search: return searchComponent
                     case NavigationController.Settings: return settingsComponent
+                    // The controller leaves this route when the library goes.
+                    case NavigationController.Cloud: return cloudComponent
                     case NavigationController.Home: return homeComponent
                     default: return welcomeComponent
                     }
@@ -189,6 +192,13 @@ ApplicationWindow {
     Component {
         id: settingsComponent
         SettingsScreen {
+            onRequestSidebarFocus: sidebar.forceActiveFocus()
+        }
+    }
+
+    Component {
+        id: cloudComponent
+        CloudScreen {
             onRequestSidebarFocus: sidebar.forceActiveFocus()
         }
     }
@@ -314,6 +324,7 @@ ApplicationWindow {
         case NavigationController.Movies: return qsTr("Movies")
         case NavigationController.Shows: return qsTr("TV Shows")
         case NavigationController.Settings: return qsTr("Settings")
+        case NavigationController.Cloud: return qsTr("Cloud Library")
         case NavigationController.Details: return qsTr("Details")
         case NavigationController.ShowDetail: return appController.navigation.selectedMediaId
         case NavigationController.Player: return qsTr("Player")

@@ -390,6 +390,16 @@ private:
     void applyDefaultTracks();
     [[nodiscard]] int64_t playingEntryId() const;
     void addSidecarSubtitles();
+    /// Adds the subtitles `stream_access` lists for a media server's
+    /// stream, asynchronously: libmpv downloads each inside the command.
+    void addRemoteSubtitles();
+    /// One of those additions finished. Once all have, after the file
+    /// loaded, the saved language chooses among them while no subtitle is on.
+    void handleRemoteSubtitleAdded(int error);
+    /// States the HTTP headers libmpv sends for the file about to load: the
+    /// stream's `Authorization` for a granted media server stream, none for
+    /// anything else, so a header never outlives its stream.
+    void applyHttpHeaders(const QByteArray &authorization);
     void applySubtitleScale();
     void resetPlaybackControls();
     void applyStopPosition();
@@ -427,6 +437,11 @@ private:
     double m_speed{1.0};
     QList<MediaTrack> m_audioTracks;
     QList<MediaTrack> m_subtitleTracks;
+    // The media server subtitles added for the file loaded now, how many of
+    // their `sub-add` commands are still running, and which load they are for.
+    QList<QUrl> m_addedRemoteSubtitles;
+    int m_remoteSubtitlesPending{0};
+    uint64_t m_remoteSubtitleSerial{0};
     QVariantList m_audioTrackList;
     QVariantList m_subtitleTrackList;
     int m_audioTrackId{0};

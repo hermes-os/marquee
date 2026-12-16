@@ -51,6 +51,79 @@ FocusScope {
     // while the panel is up and can tell that loss of focus from a real one.
     property bool folderPanelOpen: false
 
+    // Media servers (v3's own; the released app reads local folders only).
+    readonly property var servers: appController.servers
+    // A server row's controls, stepped with Left and Right.
+    readonly property var serverActions: ["toggle", "pair", "token", "test", "remove"]
+    property int serverAction: 0
+    // The inline editor: "add" (address and name), "code" (a pairing code)
+    // or "token"; empty while closed. It holds the keys while open, as the
+    // folder panel does.
+    property string editorMode: ""
+    property string editorServerId: ""
+    readonly property bool editorOpen: root.editorMode.length > 0
+
+    function serverActionFocused(index, action) {
+        return root.isFocused("server", index) && root.serverActions[root.serverAction] === action
+    }
+
+    function openEditor(mode, serverId) {
+        root.editorServerId = serverId
+        root.editorMode = mode
+        serverEditor.begin()
+    }
+
+    function closeEditor() {
+        serverEditor.end()
+        root.editorMode = ""
+        root.editorServerId = ""
+        root.forceActiveFocus()
+    }
+
+    function submitEditor(text, name) {
+        if (root.editorMode === "add") {
+            const added = root.servers.addServer(text, name)
+            if (added.length > 0) {
+                // A new server is paired next: ask it to show a code, and
+                // take the code.
+                root.servers.startPairing(added)
+                root.openEditor("code", added)
+            }
+            return
+        }
+        if (root.editorMode === "code") {
+            root.servers.pairWithCode(root.editorServerId, text)
+        } else if (root.editorMode === "token") {
+            root.servers.setToken(root.editorServerId, text)
+        }
+        root.closeEditor()
+    }
+
+    function serverActionAt(index, action) {
+        const id = root.servers.idAt(index)
+        if (id.length === 0) {
+            return
+        }
+        switch (action) {
+        case "toggle":
+            root.servers.setEnabled(id, !serverRepeater.itemAt(index).serverEnabled)
+            return
+        case "pair":
+            root.servers.startPairing(id)
+            root.openEditor("code", id)
+            return
+        case "token":
+            root.openEditor("token", id)
+            return
+        case "test":
+            root.servers.testConnection(id)
+            return
+        case "remove":
+            root.servers.removeServer(id)
+            return
+        }
+    }
+
     function rebuildControls() {
         const list = []
         const roots = root.settings.libraryRoots
@@ -65,6 +138,11 @@ FocusScope {
         list.push({ kind: "addTvFolder" })
         list.push({ kind: "switch", key: "onlineMetadataEnabled" })
         list.push({ kind: "rescan" })
+        const serverCount = root.servers.count
+        for (let index = 0; index < serverCount; ++index) {
+            list.push({ kind: "server", index: index })
+        }
+        list.push({ kind: "addServer" })
         list.push({ kind: "switch", key: "hardwareDecodingEnabled" })
         list.push({ kind: "switch", key: "autoPlayNextEpisode" })
         list.push({ kind: "picker", key: "defaultSubtitleLanguage" })
@@ -138,8 +216,13 @@ FocusScope {
         function onTvShowsRootsChanged() { root.rebuildControls() }
     }
 
+    Connections {
+        target: root.servers
+        function onCountChanged() { root.rebuildControls() }
+    }
+
     Keys.onPressed: event => {
-        if (root.folderPanelOpen) {
+        if (root.folderPanelOpen || root.editorOpen) {
             return
         }
         const control = controlAt(root.focusIndex)
@@ -148,16 +231,20 @@ FocusScope {
             if (root.focusIndex > 0) {
                 root.focusIndex -= 1
             }
+            root.serverAction = 0
             event.accepted = true
             return
         case Qt.Key_Down:
             if (root.focusIndex < root.controls.length - 1) {
                 root.focusIndex += 1
             }
+            root.serverAction = 0
             event.accepted = true
             return
         case Qt.Key_Left:
-            if (control && (control.kind === "picker" || control.kind === "slider")) {
+            if (control && control.kind === "server" && root.serverAction > 0) {
+                root.serverAction -= 1
+            } else if (control && (control.kind === "picker" || control.kind === "slider")) {
                 adjust(control, -1)
             } else {
                 // :1068: key 123 (Left) at the page returns to the sidebar.
@@ -166,7 +253,10 @@ FocusScope {
             event.accepted = true
             return
         case Qt.Key_Right:
-            if (control && (control.kind === "picker" || control.kind === "slider")) {
+            if (control && control.kind === "server") {
+                root.serverAction = Math.min(root.serverActions.length - 1, root.serverAction + 1)
+                event.accepted = true
+            } else if (control && (control.kind === "picker" || control.kind === "slider")) {
                 adjust(control, 1)
                 event.accepted = true
             }
@@ -228,6 +318,12 @@ FocusScope {
             if (!root.session.hasQueuedScan) {
                 root.session.rescanLibrary()
             }
+            return
+        case "server":
+            root.serverActionAt(control.index, root.serverActions[root.serverAction])
+            return
+        case "addServer":
+            root.openEditor("add", "")
             return
         case "switch":
             root.settings[control.key] = !root.settings[control.key]
@@ -542,6 +638,194 @@ FocusScope {
                             focused: rescanRow.focused
                             onActivated: root.session.rescanLibrary()
                         }
+                    }
+                }
+            }
+
+            // Media servers: Marquee servers and Tape Machine over a local
+            // network, Tailscale or an HTTPS tunnel, beside the folders. v3's
+            // own section; the released app reads local folders only.
+            SettingsSection {
+                objectName: "serversSection"
+                title: qsTr("Media Servers")
+                subtitle: qsTr("Stream from a Marquee server or Tape Machine on your network, over Tailscale, or through an HTTPS tunnel.")
+                icon: "network"
+                accent: Theme.accentBright
+
+                Column {
+                    width: parent.width
+                    padding: 20
+                    spacing: 16
+
+                    Text {
+                        objectName: "serversEmpty"
+                        visible: root.servers.count === 0
+                        width: parent.width - 40
+                        text: qsTr("No media servers yet. Local folders keep working on their own.")
+                        color: Theme.textSecondary
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Repeater {
+                        id: serverRepeater
+                        objectName: "serverRows"
+                        model: root.servers
+
+                        delegate: Item {
+                            id: serverRow
+
+                            required property int index
+                            required property string serverId
+                            required property string name
+                            required property string address
+                            required property bool serverEnabled
+                            required property bool paired
+                            required property string status
+                            required property string statusText
+
+                            readonly property bool focused: root.isFocused("server", serverRow.index)
+
+                            objectName: "serverRow"
+                            width: parent.width - 40
+                            height: Math.max(serverLabels.height, serverButtons.height) + 8
+                            onFocusedChanged: if (focused) scroller.reveal(serverRow)
+
+                            Column {
+                                id: serverLabels
+                                anchors.left: parent.left
+                                anchors.right: serverButtons.left
+                                anchors.rightMargin: 16
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 3
+
+                                Row {
+                                    spacing: 8
+
+                                    Rectangle {
+                                        objectName: "serverStatusDot"
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        color: serverRow.status === "online" ? Theme.accentBright
+                                            : serverRow.status === "unreachable" || serverRow.status === "error"
+                                                ? Qt.rgba(1, 0.42, 0.36, 1)
+                                                : Theme.textTertiary
+                                    }
+
+                                    Text {
+                                        objectName: "serverName"
+                                        text: serverRow.name
+                                        color: Theme.textPrimary
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+
+                                Text {
+                                    objectName: "serverAddress"
+                                    width: parent.width
+                                    text: serverRow.address
+                                    color: Theme.textSecondary
+                                    font.pixelSize: 12
+                                    elide: Text.ElideMiddle
+                                }
+
+                                Text {
+                                    objectName: "serverStatusText"
+                                    width: parent.width
+                                    text: serverRow.statusText
+                                    color: serverRow.status === "online" ? Theme.textTertiary
+                                        : Theme.accentSecondary
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+
+                            Row {
+                                id: serverButtons
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+
+                                SettingsSwitch {
+                                    objectName: "serverSwitch"
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    checked: serverRow.serverEnabled
+                                    focused: root.serverActionFocused(serverRow.index, "toggle")
+                                    onToggled: value => root.servers.setEnabled(serverRow.serverId, value)
+                                }
+
+                                CapsuleButton {
+                                    objectName: "serverPairButton"
+                                    text: serverRow.paired ? qsTr("Pair Again") : qsTr("Pair")
+                                    focused: root.serverActionFocused(serverRow.index, "pair")
+                                    onActivated: root.serverActionAt(serverRow.index, "pair")
+                                }
+
+                                CapsuleButton {
+                                    objectName: "serverTokenButton"
+                                    text: qsTr("Token")
+                                    focused: root.serverActionFocused(serverRow.index, "token")
+                                    onActivated: root.serverActionAt(serverRow.index, "token")
+                                }
+
+                                CapsuleButton {
+                                    objectName: "serverTestButton"
+                                    text: qsTr("Test")
+                                    icon: "arrow.clockwise"
+                                    focused: root.serverActionFocused(serverRow.index, "test")
+                                    onActivated: root.serverActionAt(serverRow.index, "test")
+                                }
+
+                                CapsuleButton {
+                                    objectName: "serverRemoveButton"
+                                    text: qsTr("Remove")
+                                    muted: true
+                                    focused: root.serverActionFocused(serverRow.index, "remove")
+                                    onActivated: root.serverActionAt(serverRow.index, "remove")
+                                }
+                            }
+                        }
+                    }
+
+                    CapsuleButton {
+                        id: addServerButton
+                        objectName: "addServerButton"
+                        text: qsTr("Add Media Server")
+                        icon: "plus"
+                        textSize: 13
+                        horizontalPadding: 16
+                        verticalPadding: 7
+                        focused: root.isFocused("addServer")
+                        onActivated: root.openEditor("add", "")
+                        onFocusedChanged: if (focused) scroller.reveal(addServerButton)
+                    }
+
+                    ServerEditor {
+                        id: serverEditor
+                        objectName: "serverEditor"
+                        width: parent.width - 40
+                        visible: root.editorOpen
+                        height: visible ? implicitHeight : 0
+                        mode: root.editorMode
+                        leanBack: root.leanBack
+                        onSubmitted: (text, name) => root.submitEditor(text, name)
+                        onCancelled: root.closeEditor()
+                        onVisibleChanged: if (visible) scroller.reveal(serverEditor)
+                    }
+
+                    Text {
+                        objectName: "serversMessage"
+                        visible: text.length > 0
+                        width: parent.width - 40
+                        text: root.servers.message
+                        color: Theme.accentSecondary
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        wrapMode: Text.WordWrap
                     }
                 }
             }

@@ -1,10 +1,13 @@
 #include "catalog/CatalogWorker.hpp"
 
+#include <QDir>
+#include <QRegularExpression>
 #include <QThread>
 
 #include <stdexcept>
 #include <utility>
 
+#include "app/AppPaths.hpp"
 #include "catalog/CatalogStore.hpp"
 #include "catalog/LibraryRoot.hpp"
 #include "catalog/LibraryScanner.hpp"
@@ -14,7 +17,12 @@
 CatalogWorker::CatalogWorker(QString catalogPath, MetadataSetup metadata)
     : m_catalogPath(std::move(catalogPath))
     , m_metadataSetup(std::move(metadata))
+    , m_remoteArtworkDirectory(AppPaths::remoteArtworkDirectory())
+    , m_remoteReload(this)
 {
+    m_remoteReload.setSingleShot(true);
+    m_remoteReload.setInterval(250);
+    connect(&m_remoteReload, &QTimer::timeout, this, &CatalogWorker::reloadAfterMetadata);
     // The switch is flipped on the GUI thread; the slot runs on this worker's.
     connect(&metadata_switch::notifier(), &metadata_switch::Notifier::enabledChanged, this,
             &CatalogWorker::metadataSwitchChanged);
@@ -27,8 +35,59 @@ CatalogStore &CatalogWorker::store()
     if (!m_store) {
         m_store = std::make_unique<CatalogStore>(m_catalogPath);
         m_store->setMetadataCache(m_metadataSetup.cache);
+        m_store->setRemoteArtworkDirectory(m_remoteArtworkDirectory);
     }
     return *m_store;
+}
+
+RemoteSync &CatalogWorker::remoteSync()
+{
+    if (!m_remote) {
+        m_remote = std::make_unique<RemoteSync>([this]() -> CatalogStore & { return store(); },
+                                                m_remoteArtworkDirectory);
+        connect(m_remote.get(), &RemoteSync::catalogChanged, this,
+                [this] { m_remoteReload.start(); });
+        connect(m_remote.get(), &RemoteSync::syncFinished, this,
+                &CatalogWorker::remoteSyncFinished);
+    }
+    return *m_remote;
+}
+
+void CatalogWorker::syncRemote(const QVector<RemoteEndpoint> &endpoints,
+                               const QVector<LocalProfileRef> &profiles)
+{
+    try {
+        RemoteSync &sync = remoteSync();
+        for (const RemoteEndpoint &endpoint : endpoints) {
+            sync.sync(endpoint, profiles);
+        }
+    } catch (const std::exception &error) {
+        m_store.reset();
+        qCWarning(logCatalog) << "media servers not synced:" << error.what();
+    }
+}
+
+void CatalogWorker::forgetRemoteServer(const QString &serverId)
+{
+    if (serverId.isEmpty()) {
+        return;
+    }
+    try {
+        remoteSync().forget(serverId);
+        store().removeRemoteServer(serverId);
+        m_lastRootPaths.servers.removeAll(serverId);
+    } catch (const std::exception &error) {
+        m_store.reset();
+        qCWarning(logCatalog) << "media server not removed:" << error.what();
+        return;
+    }
+    // The ids are generated letters, digits and dashes; nothing else is
+    // ever removed from the cache.
+    static const QRegularExpression safeId(QStringLiteral("^[A-Za-z0-9_-]+$"));
+    if (safeId.match(serverId).hasMatch() && !m_remoteArtworkDirectory.isEmpty()) {
+        QDir(QDir(m_remoteArtworkDirectory).filePath(serverId)).removeRecursively();
+    }
+    m_remoteReload.start();
 }
 
 void CatalogWorker::refresh(const LibraryRootPaths &rootPaths, const QString &profileId)
@@ -43,6 +102,10 @@ void CatalogWorker::refresh(const LibraryRootPaths &rootPaths, const QString &pr
         QStringList unavailable;
         QStringList unavailableIds;
         for (const LibraryRoot &root : roots) {
+            // A media server's rows come from its catalog (`syncRemote`).
+            if (root.role == LibraryRoot::Role::Remote) {
+                continue;
+            }
             const LibraryScanner::ScanResult result = LibraryScanner::scan(root);
             if (result.outcome == LibraryScanner::ScanOutcome::RootUnavailable) {
                 unavailable.push_back(root.path);
@@ -103,6 +166,10 @@ void CatalogWorker::recordProgress(const QString &profileId,
         store();
         m_store->recordWatchProgress(profileId, mediaId, positionMs, durationMs, completed);
         emit watchProgressRecorded(profileId, mediaId, positionMs, durationMs, sequence);
+        // A media server's title: the server hears of it shortly.
+        if (mediaId.startsWith(QLatin1String("r:")) && m_remote) {
+            m_remote->schedulePush(mediaId.section(QLatin1Char(':'), 1, 1));
+        }
     } catch (const std::exception &error) {
         // A scan that removed the title mid-playback is the ordinary reason
         // this fails, and a lost resume point is not worth interrupting a film
@@ -165,7 +232,7 @@ void CatalogWorker::startMetadataRun(const LibraryRootPaths &rootPaths)
 
 void CatalogWorker::reloadAfterMetadata()
 {
-    if (m_lastRootPaths == LibraryRootPaths{}) {
+    if (m_lastRootPaths == LibraryRootPaths{} && !m_remote) {
         return;
     }
     try {
@@ -205,5 +272,6 @@ void CatalogWorker::shutdown()
         m_enrichment->stop();
     }
     m_enrichment.reset();
+    m_remote.reset();
     QThread::currentThread()->quit();
 }

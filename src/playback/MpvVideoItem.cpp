@@ -15,6 +15,7 @@
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
 
+#include "playback/StreamAccess.hpp"
 #include "playback/SubtitleDiscovery.hpp"
 #include "support/Logging.hpp"
 
@@ -37,6 +38,10 @@ constexpr uint64_t kHrSeekReply = 103;
 // One id per preview seek, so a late reply of an earlier hold's preview is
 // never taken for the current one's.
 constexpr uint64_t kPreviewReplyBase = uint64_t{1} << 40;
+// One id per load for a media server's subtitles, added asynchronously: libmpv
+// downloads a URL inside `sub-add`, and a synchronous command would hold the
+// GUI thread for as long as a slow or dead server takes to answer.
+constexpr uint64_t kSubtitleAddReplyBase = uint64_t{1} << 41;
 // An end of file this far before the file's length is a halt at a stop.
 constexpr double kStopEndMarginSeconds = 1.0;
 // The released app keeps hr-seek at absolute outside a scrub
@@ -286,6 +291,13 @@ MpvVideoItem::MpvVideoItem(QQuickItem *parent)
 
     connect(m_notifier.get(), &MpvNotifier::eventsPending,
             this, &MpvVideoItem::drainEvents, Qt::QueuedConnection);
+    // A media server's subtitle list can arrive after its stream opened.
+    connect(&stream_access::notifier(), &stream_access::Notifier::subtitlesAdded, this,
+            [this](const QUrl &streamUrl) {
+                if (m_core && m_fileLoaded && streamUrl == m_source) {
+                    addRemoteSubtitles();
+                }
+            });
     connect(m_notifier.get(), &MpvNotifier::frameReady,
             this, [this] { update(); }, Qt::QueuedConnection);
     connect(m_notifier.get(), &MpvNotifier::renderContextReady,
@@ -748,6 +760,13 @@ void MpvVideoItem::handlePlaybackRestart()
 
 void MpvVideoItem::handleCommandReply(uint64_t replyId, int error)
 {
+    if (replyId >= kSubtitleAddReplyBase) {
+        // A reply for an earlier load names tracks that went with its file.
+        if (replyId == kSubtitleAddReplyBase + m_remoteSubtitleSerial) {
+            handleRemoteSubtitleAdded(error);
+        }
+        return;
+    }
     if (replyId == kSettleReplyBase + m_settleSerial && m_scrubSettling) {
         // The position reports that follow are not yet the landing's: libmpv
         // runs the seek after it has answered the command, and reports from
@@ -1253,7 +1272,11 @@ int64_t MpvVideoItem::playingEntryId() const
 
 void MpvVideoItem::addSidecarSubtitles()
 {
-    if (!m_core || !m_source.isLocalFile()) {
+    if (!m_core) {
+        return;
+    }
+    if (!m_source.isLocalFile()) {
+        addRemoteSubtitles();
         return;
     }
     // Added while the file is still opening, so the tracks are listed (and
@@ -1275,6 +1298,80 @@ void MpvVideoItem::addSidecarSubtitles()
             qCWarning(logPlayback) << QStringLiteral("Could not add the subtitle file %1: %2")
                                           .arg(sidecar.path, mpvErrorText(result));
         }
+    }
+}
+
+void MpvVideoItem::addRemoteSubtitles()
+{
+    const std::optional<stream_access::Access> access = stream_access::lookup(m_source);
+    if (!m_core || !access) {
+        return;
+    }
+    for (const stream_access::Subtitle &subtitle : access->subtitles) {
+        if (m_addedRemoteSubtitles.contains(subtitle.url)) {
+            continue;
+        }
+        m_addedRemoteSubtitles.push_back(subtitle.url);
+        // The stream's header option is in force, so libmpv fetches the
+        // subtitle with the same credential, and the URL carries none.
+        const QByteArray url = subtitle.url.toString(QUrl::FullyEncoded).toUtf8();
+        const QByteArray title = subtitle.title.toUtf8();
+        const QByteArray language = subtitle.language.toUtf8();
+        const char *command[] = {"sub-add", url.constData(), "auto", title.constData(),
+                                 language.isEmpty() ? nullptr : language.constData(), nullptr};
+        const int result = mpv_command_async(
+            m_core.get(), kSubtitleAddReplyBase + m_remoteSubtitleSerial, command);
+        if (result < 0) {
+            qCWarning(logPlayback) << QStringLiteral("Could not add the subtitle %1: %2")
+                                          .arg(subtitle.title, mpvErrorText(result));
+        } else {
+            ++m_remoteSubtitlesPending;
+        }
+    }
+}
+
+void MpvVideoItem::handleRemoteSubtitleAdded(int error)
+{
+    if (error < 0) {
+        qCWarning(logPlayback) << QStringLiteral("A media server subtitle could not be added: %1")
+                                      .arg(mpvErrorText(error));
+    }
+    m_remoteSubtitlesPending = std::max(0, m_remoteSubtitlesPending - 1);
+    // Added before the file loaded, the tracks are listed when it does and
+    // the saved language chooses among them there. Added after, the saved
+    // language gets its say over them now, unless a subtitle is already on.
+    if (m_remoteSubtitlesPending > 0 || !m_fileLoaded || m_subtitleTrackId > 0) {
+        return;
+    }
+    char *json = mpv_get_property_string(m_core.get(), "track-list");
+    if (json != nullptr) {
+        setTrackListValue(QByteArray(json));
+        mpv_free(json);
+    }
+    const TrackChoice choice = TrackSelection::choose(
+        m_audioTracks, m_subtitleTracks, m_defaultAudioLanguage, m_defaultSubtitleLanguage);
+    if (choice.subtitleId > 0) {
+        selectSubtitleTrack(choice.subtitleId);
+    }
+}
+
+void MpvVideoItem::applyHttpHeaders(const QByteArray &authorization)
+{
+    QByteArray header = authorization.isEmpty() ? QByteArray()
+                                                : QByteArrayLiteral("Authorization: ") + authorization;
+    mpv_node entry{};
+    entry.format = MPV_FORMAT_STRING;
+    entry.u.string = header.data();
+    mpv_node_list list{};
+    list.num = header.isEmpty() ? 0 : 1;
+    list.values = header.isEmpty() ? nullptr : &entry;
+    mpv_node node{};
+    node.format = MPV_FORMAT_NODE_ARRAY;
+    node.u.list = &list;
+    const int result = mpv_set_property(m_core.get(), "http-header-fields", MPV_FORMAT_NODE, &node);
+    if (result < 0) {
+        qCWarning(logPlayback) << "could not set the stream's request headers:"
+                               << mpvErrorText(result);
     }
 }
 
@@ -1549,9 +1646,14 @@ void MpvVideoItem::loadCurrentSource()
         return;
     }
 
-    if (!m_source.isLocalFile()) {
+    // Besides local files, only a media server stream the application
+    // granted (`stream_access`) opens; any other address is refused.
+    const std::optional<stream_access::Access> access = m_source.isLocalFile()
+        ? std::nullopt
+        : stream_access::lookup(m_source);
+    if (!m_source.isLocalFile() && !access) {
         setError(QStringLiteral("Playback requires a local file: %1")
-                     .arg(m_source.toString()));
+                     .arg(m_source.toString(QUrl::RemoveQuery)));
         return;
     }
 
@@ -1649,7 +1751,13 @@ void MpvVideoItem::loadCurrentSource()
     // libmpv's `end` is a global option that would carry into the next file,
     // so every load states the stop that belongs to it.
     applyStopPosition();
-    const QByteArray path = m_source.toLocalFile().toUtf8();
+    applyHttpHeaders(access ? access->authorization : QByteArray());
+    // libmpv drops external tracks with the file, so every load adds them.
+    m_addedRemoteSubtitles.clear();
+    ++m_remoteSubtitleSerial;
+    m_remoteSubtitlesPending = 0;
+    const QByteArray path = access ? m_source.toString(QUrl::FullyEncoded).toUtf8()
+                                   : m_source.toLocalFile().toUtf8();
     const char *command[] = {"loadfile", path.constData(), "replace", nullptr};
     mpv_node loaded{};
     // Cleared before the command, so a loadfile that fails cannot leave an

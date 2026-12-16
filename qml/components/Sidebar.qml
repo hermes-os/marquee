@@ -27,15 +27,52 @@ FocusScope {
     property color activeProfileAvatarColor: "transparent"
     readonly property bool hasActiveProfile: root.activeProfileName.length > 0
 
+    // A connected Tape Machine offers its cloud library to a profile that is
+    // not Kids (CloudLibrary.available); only then is its route listed.
+    property bool cloudAvailable: false
+
     // MarqueeSidebar.swift:6-24 defines the routes, their order, and their
-    // symbols; the raw value is both the label and the help text.
-    readonly property var entries: [
-        { label: qsTr("Home"), symbol: "house.fill", route: NavigationController.Home },
-        { label: qsTr("Search"), symbol: "magnifyingglass", route: NavigationController.Search },
-        { label: qsTr("Movies"), symbol: "film", route: NavigationController.Movies },
-        { label: qsTr("TV Shows"), symbol: "tv", route: NavigationController.Shows },
-        { label: qsTr("Settings"), symbol: "gearshape", route: NavigationController.Settings }
-    ]
+    // symbols; the raw value is both the label and the help text. The Cloud
+    // Library row is v3's own and sits above Settings while it exists.
+    readonly property var entries: {
+        const routes = [
+            { label: qsTr("Home"), symbol: "house.fill", route: NavigationController.Home },
+            { label: qsTr("Search"), symbol: "magnifyingglass", route: NavigationController.Search },
+            { label: qsTr("Movies"), symbol: "film", route: NavigationController.Movies },
+            { label: qsTr("TV Shows"), symbol: "tv", route: NavigationController.Shows }
+        ]
+        if (root.cloudAvailable) {
+            routes.push({ label: qsTr("Cloud Library"), symbol: "cloud",
+                          route: NavigationController.Cloud })
+        }
+        routes.push({ label: qsTr("Settings"), symbol: "gearshape",
+                      route: NavigationController.Settings })
+        return routes
+    }
+
+    // The list recomposes when the Cloud Library row comes or goes; the
+    // remote stays on what it was on (the same route, Play Something or the
+    // profile), and on the row that takes the place of one that went.
+    property var previousEntries: entries
+    onEntriesChanged: {
+        const previous = root.previousEntries
+        const index = root.focusedIndex
+        let next = index
+        if (index >= previous.length) {
+            next = root.entries.length + (index - previous.length)
+        } else {
+            const route = previous[index].route
+            next = Math.min(index, root.entries.length - 1)
+            for (let i = 0; i < root.entries.length; ++i) {
+                if (root.entries[i].route === route) {
+                    next = i
+                    break
+                }
+            }
+        }
+        root.previousEntries = root.entries
+        root.focusedIndex = next
+    }
 
     // AppRouter.swift:62-91 moves focus down through the routes to Play
     // Something and then to the profile control.

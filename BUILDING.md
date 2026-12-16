@@ -81,15 +81,34 @@ live theater library.
 
 ## Local data
 
-Paths come from `QStandardPaths` through `src/app/AppPaths.cpp`: settings
-(`marquee.ini`) under the config location, `catalog.sqlite` and `profiles.json`
-under the data location, and the artwork and thumbnail caches under the cache
-location. Library roots are kept in settings and edited on the Settings screen.
-Tests redirect the whole tree with `AppPaths::setRuntimeRoot`.
+Paths come from `QStandardPaths` through `src/app/AppPaths.cpp`, so each system
+uses its own per-user folders (`~/.config` and `~/.local/share` on Linux,
+`~/Library` on macOS, `%APPDATA%` and `%LOCALAPPDATA%` on Windows): settings
+(`marquee.ini`), `servers.json` and `server-tokens.json` under the config
+location, `catalog.sqlite` and `profiles.json` under the data location, and the
+artwork caches (a media server's artwork among them) under the cache location.
+Library roots and media servers are kept there and edited on the Settings
+screen. Tests redirect the whole tree with `AppPaths::setRuntimeRoot`.
 
 Credentials stay outside the repository and out of logs, settings dumps, the
-catalog, and diagnostics. Online metadata is not implemented yet, so no key is
-read; see `issues.md`.
+catalog, and diagnostics. A media server's device token is kept only in
+`server-tokens.json`, written atomically and readable by its owner alone on
+Linux and macOS (on Windows the per-user folder is what keeps it private),
+sent only in the `Authorization` header, and never put in a URL, the catalog,
+QML or a command line.
+
+## Media servers
+
+Settings, Media Servers, Add Media Server takes an address such as
+`media.example.com:8420`, `http://192.0.2.10:8420` (LAN or Tailscale) or
+`https://media.example.com` (a tunnel or reverse proxy), then a pairing code:
+`marquee-server` prints one on its console, and Tape Machine's console makes
+one under Devices. A token made on the server works too (Token). The server's
+titles join the library beside local folders and play by streaming; with the
+server unreachable they stay listed, Home says so, and progress is kept and
+sent when it answers. A Tape Machine that reports `cloud_library` adds a Cloud
+Library route (search, request, the download queue) for profiles that are not
+Kids. The contract is `docs/MEDIA_API_V1.md`.
 
 ## Display-backed runs
 
