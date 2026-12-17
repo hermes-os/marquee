@@ -418,6 +418,21 @@ if(NOT WIN32)
     )
 endif()
 
+# The macOS Package step's checks and the deploy's run path removal, against a
+# Marquee.app made of captured otool output and stand-ins for otool,
+# install_name_tool, codesign and the app (tests/packaging/lib.sh): no Mac
+# needed. The same symlink limit as above keeps them off Windows.
+find_program(MARQUEE_BASH bash)
+if(NOT WIN32 AND MARQUEE_BASH)
+    add_test(NAME script_check_app_bundle
+        COMMAND ${MARQUEE_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/packaging/check-app-bundle-test.sh)
+    add_test(NAME cmake_bundle_run_paths
+        COMMAND ${MARQUEE_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/packaging/bundle-run-paths-test.sh
+            ${CMAKE_COMMAND})
+    add_test(NAME script_check_app_starts
+        COMMAND ${MARQUEE_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/packaging/check-app-starts-test.sh)
+endif()
+
 # The standalone media server and the web client it serves.
 add_subdirectory(remote)
 # The server's process checks read /proc and signal processes: Linux only.

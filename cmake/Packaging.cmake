@@ -78,13 +78,16 @@ endif()
 if(MARQUEE_DEPLOY_QT AND APPLE)
     # What qt_generate_deploy_qml_app_script() writes for a bundle, with the
     # QML modules' copied links replaced by files before macdeployqt reads
-    # them (cmake/QmlDeployLinks.cmake says why). The qt6_ function, not the
-    # qt_ macro, which would expand the script's own variables here.
+    # them (cmake/QmlDeployLinks.cmake says why), and the run paths that lead
+    # out of the bundle taken from what macdeployqt copied
+    # (cmake/BundleRunPaths.cmake). The qt6_ function, not the qt_ macro,
+    # which would expand the script's own variables here.
     qt6_generate_deploy_script(
         TARGET marquee
         OUTPUT_SCRIPT marquee_deploy_script
         CONTENT "
 include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/QmlDeployLinks.cmake\")
+include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/BundleRunPaths.cmake\")
 qt_deploy_qml_imports(TARGET marquee PLUGINS_FOUND plugins_found)
 marquee_replace_copied_qml_links(
     \"\${QT_DEPLOY_PREFIX}/$<TARGET_FILE_NAME:marquee>.app\"
@@ -94,6 +97,7 @@ qt_deploy_runtime_dependencies(
     ADDITIONAL_MODULES \${plugins_found}
     NO_TRANSLATIONS
 )
+marquee_remove_outside_rpaths(\"\${QT_DEPLOY_PREFIX}/$<TARGET_FILE_NAME:marquee>.app\")
 ")
     install(SCRIPT ${marquee_deploy_script})
 

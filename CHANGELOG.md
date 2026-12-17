@@ -64,6 +64,19 @@ intermediate version bump.
   workflow mounts the `.dmg`, fails if anything in the app leads outside it,
   and starts the app from it (`scripts/check-app-starts.sh`); the app logs
   `main window loaded` once its window is up.
+- The app in the macOS `.dmg` no longer searches Homebrew or Xcode for
+  libraries. macdeployqt left the run paths Homebrew's libraries were built
+  with: libjpeg and libdbus searched Homebrew's Cellar, libmpv Xcode's Swift
+  folder, and each Qt plugin a `lib` folder outside the app, so on a Mac with
+  Homebrew or Xcode the app could load their copy of a library instead of its
+  own. The deploy removes every run path that leads out of the app and signs
+  the changed files again (`cmake/BundleRunPaths.cmake`). The workflow's
+  check reads each file's load commands rather than `otool -L`, which lists a
+  library's own install name first: it took the Homebrew name macdeployqt
+  leaves on `libbrotlicommon` for a load and failed a good bundle, and it
+  never read the Qt frameworks, which are not executable files
+  (`scripts/check-app-bundle.sh`). The start check now also fails when dyld
+  loads anything from outside the app and the system.
 
 - `marquee-server` serves the library to phones, tablets and TVs over the
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full

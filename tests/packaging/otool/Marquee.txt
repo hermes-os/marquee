@@ -1,0 +1,42 @@
+Load command 17
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name @loader_path/../Frameworks/libmpv.2.dylib (offset 24)
+   time stamp 0 Thu Jan  1 00:00:00 1970
+      current version 2.0.0
+compatibility version 2.0.0
+Load command 20
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name @loader_path/../Frameworks/QtGui.framework/Versions/A/QtGui (offset 24)
+   time stamp 0 Thu Jan  1 00:00:00 1970
+      current version 6.12.1
+compatibility version 6.0.0
+Load command 21
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (offset 24)
+   time stamp 0 Thu Jan  1 00:00:00 1970
+      current version 1.0.0
+compatibility version 1.0.0
+Load command 25
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name @loader_path/../Frameworks/QtCore.framework/Versions/A/QtCore (offset 24)
+   time stamp 0 Thu Jan  1 00:00:00 1970
+      current version 6.12.1
+compatibility version 6.0.0
+Load command 29
+          cmd LC_LOAD_DYLIB
+      cmdsize 48
+         name /usr/lib/libc++.1.dylib (offset 24)
+   time stamp 0 Thu Jan  1 00:00:00 1970
+      current version 1900.180.0
+compatibility version 1.0.0
+Load command 30
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+   time stamp 0 Thu Jan  1 00:00:00 1970
+      current version 1351.0.0
+compatibility version 1.0.0

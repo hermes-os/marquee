@@ -1,0 +1,39 @@
+Load command 4
+          cmd LC_ID_DYLIB
+      cmdsize 88
+         name /opt/homebrew/opt/qtbase/lib/QtGui.framework/Versions/A/QtGui (offset 24)
+   time stamp 1 Thu Jan  1 00:00:01 1970
+      current version 6.12.1
+compatibility version 6.0.0
+Load command 12
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 2575.50.26
+compatibility version 45.0.0
+Load command 25
+          cmd LC_LOAD_DYLIB
+      cmdsize 48
+         name /usr/lib/libz.1.dylib (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 1.2.12
+compatibility version 1.0.0
+Load command 30
+          cmd LC_LOAD_DYLIB
+      cmdsize 72
+         name @rpath/QtCore.framework/Versions/A/QtCore (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 6.12.1
+compatibility version 6.0.0
+Load command 35
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 1351.0.0
+compatibility version 1.0.0
+Load command 41
+          cmd LC_RPATH
+      cmdsize 40
+         path @loader_path/../../../ (offset 12)

@@ -1,0 +1,35 @@
+Load command 11
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 3423.0.0
+compatibility version 300.0.0
+Load command 18
+          cmd LC_LOAD_DYLIB
+      cmdsize 88
+         name @loader_path/../../Frameworks/QtGui.framework/Versions/A/QtGui (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 6.12.1
+compatibility version 6.0.0
+Load command 23
+          cmd LC_LOAD_DYLIB
+      cmdsize 96
+         name @loader_path/../../Frameworks/QtCore.framework/Versions/A/QtCore (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 6.12.1
+compatibility version 6.0.0
+Load command 27
+          cmd LC_LOAD_DYLIB
+      cmdsize 48
+         name /usr/lib/libc++.1.dylib (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 1900.178.0
+compatibility version 1.0.0
+Load command 28
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+   time stamp 2 Thu Jan  1 00:00:02 1970
+      current version 1351.0.0
+compatibility version 1.0.0
