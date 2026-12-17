@@ -747,6 +747,12 @@ private slots:
         QVERIFY(backdrop != nullptr);
         QTRY_COMPARE(backdrop->property("status").toInt(), 1); // Image.Ready
         QVERIFY(card->property("revealed").toBool());
+        // The reveal may have begun before reduce motion was set, and turning
+        // it on does not stop a fade already running: a grab mid-fade paints
+        // the white title grey.
+        QQuickItem *reveal = firstNamed(card, QStringLiteral("heroReveal"));
+        QVERIFY(reveal != nullptr);
+        QTRY_COMPARE(reveal->opacity(), 1.0);
 
         const QString title = rows->hero()->current().value(QStringLiteral("title")).toString();
         const QColor fanart = title == QStringLiteral("Arrival") ? QColor(200, 30, 30)
@@ -1646,6 +1652,16 @@ private slots:
                                       QStringLiteral("/Volumes/FixtureDisk/TV Shows"),
                                       QStringLiteral("/Volumes/FixtureDisk/Concerts")});
         QTRY_VERIFY(notice->isVisible());
+        // The notice's column lays out its folder lines at the next polish,
+        // so its block grows a frame after it shows. Read the shift once it
+        // holds across a frame, or the row is measured against a block that
+        // is still growing.
+        QTRY_VERIFY([&] {
+            const qreal block = home->property("noticeBlock").toReal();
+            QSignalSpy swapped(shell.window, &QQuickWindow::frameSwapped);
+            shell.window->update();
+            return swapped.wait(1000) && home->property("noticeBlock").toReal() == block;
+        }());
         // The shift is more than the placement tolerates, so a row left
         // where the shift took it is off its anchor.
         const qreal shift = home->property("noticeBlock").toReal();
