@@ -13,6 +13,7 @@
 #include <QSurfaceFormat>
 
 #include "app/ApplicationController.hpp"
+#include "support/Logging.hpp"
 
 int main(int argc, char *argv[])
 {
@@ -104,6 +105,14 @@ int main(int argc, char *argv[])
         &app,
         [] { QCoreApplication::exit(EXIT_FAILURE); },
         Qt::QueuedConnection);
+    // The line a packed app's start check waits for
+    // (scripts/check-app-starts.sh): every module Main needs was found.
+    QObject::connect(&engine, &QQmlApplicationEngine::objectCreated, &app,
+                     [](QObject *object) {
+                         if (object != nullptr) {
+                             qCInfo(logApp) << "main window loaded";
+                         }
+                     });
 
     engine.loadFromModule(QStringLiteral("Marquee"), QStringLiteral("Main"));
     return app.exec();

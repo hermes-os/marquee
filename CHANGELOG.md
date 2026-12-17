@@ -55,6 +55,15 @@ intermediate version bump.
   folder, so a sidecar is no longer listed twice. The web tests run on
   Node 22, and the browser suite picks Google Chrome over a Chromium without
   H.264 and AAC.
+- The macOS `.dmg` built with Homebrew's Qt no longer holds an app without
+  Qt's QML modules. Qt's deploy step copied each module's `qmldir` and
+  plugin as the link Homebrew keeps it as, which points nowhere inside the
+  app, so Marquee found none of Qt's QML modules; the deploy now puts the
+  files themselves in the bundle (`cmake/QmlDeployLinks.cmake`). The app
+  also carries Qt's SVG image plugin, which Home's scan logo needs. The
+  workflow mounts the `.dmg`, fails if anything in the app leads outside it,
+  and starts the app from it (`scripts/check-app-starts.sh`); the app logs
+  `main window loaded` once its window is up.
 
 - `marquee-server` serves the library to phones, tablets and TVs over the
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full

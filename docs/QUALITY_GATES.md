@@ -66,6 +66,7 @@ Run one target with `ctest --test-dir build/v3-debug -R '<regex>'
 | Media server (`/api/v1`: pairing and unpairing beside a running server, catalog, Range, fragmented MP4 and HLS encoders, subtitles, story, watch state, Kids scope) | `^tst_media_server$` |
 | Web app (pure modules, then the whole app in headless Chromium against `marquee-server`; screenshots in `.local/shots/`) | `^web_unit$`, `^web_browser$` |
 | Build system: finding libmpv (`cmake/Mpv.cmake`, including an `mpv.pc` pkg-config cannot fully read, as on Homebrew) | `^cmake_mpv_probe$` |
+| Packaging: the macOS bundle's QML modules copied from a Qt whose files are links, as Homebrew's are (`cmake/QmlDeployLinks.cmake`); the packed app itself starts only in CI (`scripts/check-app-starts.sh`, the macOS `Package` step) | `^cmake_qml_deploy_links$` |
 | Desktop media-server client (catalog migration 9, both `/api/v1` dialects, sync and watch state, pairing, the cloud library, Settings' Media Servers, the shell with a server beside a folder, streaming through libmpv) | `^tst_remote_sync$`, `^tst_remote_servers$`, `^tst_remote_settings$`, `^tst_remote_shell$`, `^tst_catalog_bootstrap$` |
 
 Change-specific additions:

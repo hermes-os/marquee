@@ -134,9 +134,40 @@ jobs:
         run: |
           (cd build/ci && cpack -G DragNDrop -B packages)
           ls -l build/ci/packages
+          # The app as the .dmg holds it, not as the build tree or CPack's
+          # staging folder (build/ci/packages/_CPack_Packages) hold it.
+          mnt="$RUNNER_TEMP/marquee-dmg"
+          mkdir -p "$mnt"
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mnt" \
+            build/ci/packages/Marquee-*.dmg </dev/null
+          trap 'hdiutil detach "$mnt" >/dev/null || true' EXIT
+          app="$mnt/Marquee.app"
           # What the packed app loads: Qt and libmpv from inside the bundle.
-          find build/ci/_CPack_Packages -maxdepth 5 -name Marquee.app -type d \
-            -exec otool -L {}/Contents/MacOS/Marquee \;
+          otool -L "$app/Contents/MacOS/Marquee"
+          # Nothing in the bundle may lead out of it, or the app starts here,
+          # beside Homebrew and the build, and not on another Mac: no link
+          # that dangles or leaves it, no library loaded from a path outside.
+          app_real=$(realpath "$app")
+          outside=0
+          while IFS= read -r -d '' link; do
+            target=$(realpath "$link" 2>/dev/null || true)
+            case "$target" in
+              "$app_real"/*) ;;
+              *) echo "::error::$link -> $(readlink "$link") leads out of the bundle"; outside=1 ;;
+            esac
+          done < <(find "$app" -type l -print0)
+          while IFS= read -r -d '' binary; do
+            if otool -L "$binary" 2>/dev/null | tail -n +2 \
+                | grep -E '^[[:space:]]+/(opt|usr/local|Users|private)/'; then
+              echo "::error::$binary loads a library from outside the bundle"; outside=1
+            fi
+          done < <(find "$app/Contents" -type f \( -name '*.dylib' -o -perm -u+x \) -print0)
+          [ "$outside" = 0 ]
+          # And it starts. Qt's platform is the desktop's here, not the tests'
+          # offscreen one, which the bundle does not carry; the software scene
+          # graph spares the check the runner's GPU.
+          QT_QPA_PLATFORM=cocoa QT_QUICK_BACKEND=software \
+            scripts/check-app-starts.sh "$app/Contents/MacOS/Marquee"
 
   windows:
     name: Windows

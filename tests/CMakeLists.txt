@@ -406,6 +406,18 @@ if(PKG_CONFIG_EXECUTABLE)
     )
 endif()
 
+# cmake/QmlDeployLinks.cmake, which the macOS bundle's deploy runs, against a
+# Qt QML directory linked the way Homebrew links one. Windows makes symlinks
+# only with a privilege the runner lacks, and never runs that deploy.
+if(NOT WIN32)
+    add_test(NAME cmake_qml_deploy_links
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/qml-deploy-links
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/QmlDeployLinks.cmake
+    )
+endif()
+
 # The standalone media server and the web client it serves.
 add_subdirectory(remote)
 # The server's process checks read /proc and signal processes: Linux only.

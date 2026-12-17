@@ -75,7 +75,33 @@ if(UNIX AND NOT APPLE)
         DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 endif()
 
-if(MARQUEE_DEPLOY_QT AND (APPLE OR WIN32))
+if(MARQUEE_DEPLOY_QT AND APPLE)
+    # What qt_generate_deploy_qml_app_script() writes for a bundle, with the
+    # QML modules' copied links replaced by files before macdeployqt reads
+    # them (cmake/QmlDeployLinks.cmake says why). The qt6_ function, not the
+    # qt_ macro, which would expand the script's own variables here.
+    qt6_generate_deploy_script(
+        TARGET marquee
+        OUTPUT_SCRIPT marquee_deploy_script
+        CONTENT "
+include(\"${CMAKE_CURRENT_SOURCE_DIR}/cmake/QmlDeployLinks.cmake\")
+qt_deploy_qml_imports(TARGET marquee PLUGINS_FOUND plugins_found)
+marquee_replace_copied_qml_links(
+    \"\${QT_DEPLOY_PREFIX}/$<TARGET_FILE_NAME:marquee>.app\"
+    \"${QT6_INSTALL_PREFIX}/${QT6_INSTALL_QML}\")
+qt_deploy_runtime_dependencies(
+    EXECUTABLE \"$<TARGET_FILE_NAME:marquee>.app\"
+    ADDITIONAL_MODULES \${plugins_found}
+    NO_TRANSLATIONS
+)
+")
+    install(SCRIPT ${marquee_deploy_script})
+
+    # macdeployqt copies Qt's SVG image plugin only into an app that links
+    # Qt Svg, and Home's scan logo is an SVG.
+    find_package(Qt6 REQUIRED COMPONENTS Svg)
+    target_link_libraries(marquee PRIVATE Qt6::Svg)
+elseif(MARQUEE_DEPLOY_QT AND WIN32)
     qt_generate_deploy_qml_app_script(
         TARGET marquee
         OUTPUT_SCRIPT marquee_deploy_script
