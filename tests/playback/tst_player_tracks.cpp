@@ -777,14 +777,32 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(video.audioTracks().size(), 2, 10000);
         video.pause();
         QTRY_VERIFY_WITH_TIMEOUT(video.paused(), 5000);
-        video.seekAbsolute(0.2);
-        QTRY_VERIFY_WITH_TIMEOUT(video.position() > 0.15 && video.position() < 0.6, 5000);
+        QVERIFY2(video.seekAbsolute(0.2), "the seek was refused: the file had not loaded");
+        const auto where = [&video] {
+            return QStringLiteral("position %1, libmpv time-pos %2, eof-reached %3, paused %4, "
+                                  "duration %5, failed %6 %7")
+                .arg(video.position())
+                .arg(video.propertyForTest(QStringLiteral("time-pos")),
+                     video.propertyForTest(QStringLiteral("eof-reached")))
+                .arg(video.paused() ? 1 : 0)
+                .arg(video.duration())
+                .arg(video.failed() ? 1 : 0)
+                .arg(video.errorMessage());
+        };
+        // libmpv's own clock as well as the item's: while it seeks, libmpv
+        // reports the target, and only then where playback restarted. With
+        // the null output's 0.2 s buffer that was 0.03-0.05 s, and the item's
+        // position passed here only when the target's report was caught
+        // (macOS run 50130026334 missed it); see playAudioOnlyForTest.
+        const auto atTheTarget = [](double seconds) { return seconds > 0.15 && seconds < 0.6; };
+        QTRY_VERIFY2_WITH_TIMEOUT(atTheTarget(video.position()) && atTheTarget(timePosition(video)),
+                                  qPrintable(where()), 5000);
 
         video.seekRelative(1.0);
-        QTRY_VERIFY_WITH_TIMEOUT(video.position() > 0.9, 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(video.position() > 0.9, qPrintable(where()), 5000);
         const double forward = video.position();
         video.seekRelative(-0.5);
-        QTRY_VERIFY_WITH_TIMEOUT(video.position() < forward - 0.2, 5000);
+        QTRY_VERIFY2_WITH_TIMEOUT(video.position() < forward - 0.2, qPrintable(where()), 5000);
         QVERIFY(!video.failed());
     }
 

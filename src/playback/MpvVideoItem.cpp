@@ -1166,6 +1166,13 @@ void MpvVideoItem::playAudioOnlyForTest()
     useNullAudioOutputForTest();
     if (m_core) {
         mpv_set_property_string(m_core.get(), "vid", "no");
+        // With no video, libmpv's clock is the audio's: what it has written
+        // to the output less what the output still holds. The null output
+        // pretends to hold 0.2 s, and after a seek while paused it is filled
+        // with audio that has not played, so time-pos settles up to that much
+        // before the target (a paused seek to 0.2 s reads 0.03-0.05 s with
+        // mpv 0.42). A sound device holds a few hundredths of a second.
+        mpv_set_property_string(m_core.get(), "ao-null-buffer", "0.02");
     }
 }
 
