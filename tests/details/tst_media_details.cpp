@@ -214,8 +214,14 @@ private:
         return nullptr;
     }
 
+    // A fade the remote starts must still be under way when the test looks at
+    // it, however long the runner holds the GUI thread first: on the software
+    // scene graph a newly focused row's shadows alone can take seconds, and
+    // the animation clock is wall time. Ten minutes outlasts any such stall.
+    static constexpr int kHeldFadeMs = 10 * 60 * 1000;
+
     // A Behavior builds its animation on the first change, so build it now and
-    // give it a duration the test can outwait. Returns how many it slowed.
+    // give it kHeldFadeMs. Returns how many it slowed.
     [[nodiscard]] static int slowFades(QQuickItem *row)
     {
         int slowed = 0;
@@ -226,7 +232,7 @@ private:
             qmlExecuteDeferred(child);
             for (QObject *fade : child->children()) {
                 if (fade->property("duration").isValid()) {
-                    fade->setProperty("duration", 4000);
+                    fade->setProperty("duration", kHeldFadeMs);
                     ++slowed;
                 }
             }
@@ -447,7 +453,9 @@ private slots:
         }
 
         // Down onto row 1: its scale fade up is under way when the wheel
-        // takes the page far away.
+        // takes the page far away. The fade is held for minutes, so a scale
+        // strictly between rest and focus is that fade partway; the wait only
+        // lets it take its first step, after whatever the first frame costs.
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(screen->property("focusNode").toString(), QStringLiteral("episode"));
         QTest::keyClick(window, Qt::Key_Down);
@@ -456,7 +464,10 @@ private slots:
         QQuickItem *fading = liveEpisodeRow(window, 1)
                                  ->findChild<QQuickItem *>(QStringLiteral("episodeRowSurface"));
         QVERIFY(fading != nullptr);
-        QTRY_VERIFY_WITH_TIMEOUT(fading->scale() > 1.0005 && fading->scale() < 1.03, 3000);
+        // The scale the row rests at once focused, which its fade heads for.
+        const qreal focusedScale = fading->parentItem()->property("restScale").toReal();
+        QVERIFY(focusedScale > 1.0);
+        QTRY_VERIFY_WITH_TIMEOUT(fading->scale() > 1.0 && fading->scale() < focusedScale, 30000);
 
         scroll->setProperty("contentY", scroll->property("contentY").toReal() + 140.0 * 200);
         QVERIFY(QMetaObject::invokeMethod(scroll, "forceLayout"));
