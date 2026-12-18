@@ -124,10 +124,7 @@ jobs:
       - name: Build
         run: cmake --build build/ci
 
-      # The suite has not had a recorded green run on macOS yet (issues.md):
-      # its result is reported, and the build and package still gate.
       - name: Test
-        continue-on-error: true
         run: ctest --test-dir build/ci --output-on-failure --timeout 900
 
       - name: Package
@@ -200,7 +197,8 @@ jobs:
       - name: Build
         run: cmake --build build/ci
 
-      # As on macOS: reported, not yet gating (issues.md).
+      # The suite has not had a recorded green run on Windows yet (issues.md):
+      # its result is reported, and the build and package still gate.
       - name: Test
         continue-on-error: true
         run: ctest --test-dir build/ci --output-on-failure --timeout 900

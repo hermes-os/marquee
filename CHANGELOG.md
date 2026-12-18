@@ -87,7 +87,8 @@ intermediate version bump.
   dyld's notes on the images it sets aside. A path into `/usr/local` or
   through `/System/Volumes/Data`, or one that climbs out with `..`, is not
   the system's in either bundle check or the run path removal
-  (`scripts/lib/macos-system-paths.sh`).
+  (`scripts/lib/macos-system-paths.sh`). The macOS test step now gates the
+  workflow.
 
 - `marquee-server` serves the library to phones, tablets and TVs over the
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full
