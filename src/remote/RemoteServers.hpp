@@ -133,6 +133,8 @@ private:
     ServerStore *m_store;
     QNetworkAccessManager m_network;
     QHash<QString, State> m_states;
+    // The number of each server's latest connection check.
+    QHash<QString, quint64> m_checks;
     // The pairing each server started, for the claim.
     QHash<QString, QString> m_pairings;
     QString m_message;

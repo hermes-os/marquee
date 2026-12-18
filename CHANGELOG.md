@@ -77,6 +77,10 @@ intermediate version bump.
   never read the Qt frameworks, which are not executable files
   (`scripts/check-app-bundle.sh`). The start check now also fails when dyld
   loads anything from outside the app and the system.
+- A media server added and given its token at once no longer stays "not
+  paired": the answer to the check made before the token was there could
+  arrive after the answer to the check made with it, and was taken for the
+  server's state. Only the latest check of a server counts now.
 
 - `marquee-server` serves the library to phones, tablets and TVs over the
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full

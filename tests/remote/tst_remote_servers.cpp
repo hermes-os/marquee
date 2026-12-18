@@ -183,6 +183,32 @@ private slots:
         QTRY_COMPARE(status(unpaired), QStringLiteral("online"));
     }
 
+    // A token entered while the first check, made without one, is still on
+    // its way: that check's answer, arriving last, is not the server's state.
+    // The order the two answers arrive in is the network's (on GitHub's macOS
+    // runner the first came last in four cases of this suite).
+    void aLateAnswerIsNotTheState()
+    {
+        MockMediaApi api;
+        api.hold = [](const server::HttpRequest &request) {
+            return request.path == QLatin1String("/api/v1/health");
+        };
+        QVERIFY(api.start());
+        // Long enough that the held answer is an answer, not a timeout.
+        m_servers->setTimeoutForTest(15'000);
+        const QString id = m_servers->addServer(api.baseUrl());
+        QTRY_COMPARE(api.heldCount(), 1);
+        m_servers->setToken(id, QString::fromUtf8(api.token));
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+        QVERIFY(m_servers->busy());
+
+        api.answerHeld();
+        QTRY_VERIFY(!m_servers->busy());
+        QCOMPARE(api.requests(QStringLiteral("/api/v1/health")).size(), 1);
+        QCOMPARE(status(id), QStringLiteral("online"));
+        QVERIFY(m_servers->reachable(id));
+    }
+
     void switchesOffAndRemoves()
     {
         MockMediaApi api;

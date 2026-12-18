@@ -265,6 +265,10 @@ void RemoteServers::testConnection(const QString &serverId)
     setState(serverId, state);
     const QByteArray token = m_store->token(serverId);
     const bool paired = !token.isEmpty();
+    // Only the latest check of a server says what it is: an earlier one, made
+    // before a token was entered or the server switched back on, can answer
+    // after it.
+    const quint64 check = ++m_checks[serverId];
     beginRequest();
     remote::send(
         m_network, this,
@@ -273,10 +277,10 @@ void RemoteServers::testConnection(const QString &serverId)
                                                                       : QStringLiteral("health")),
                         .token = token,
                         .timeoutMs = m_timeoutMs},
-        [this, serverId, paired](const remote::Reply &reply) {
+        [this, serverId, paired, check](const remote::Reply &reply) {
             endRequest();
             const ServerConfig *current = config(serverId);
-            if (current == nullptr) {
+            if (current == nullptr || m_checks.value(serverId) != check) {
                 return;
             }
             State next = m_states.value(serverId);
@@ -358,6 +362,7 @@ void RemoteServers::removeServer(const QString &serverId)
     beginRemoveRows(QModelIndex(), row, row);
     const bool saved = m_store->remove(serverId);
     m_states.remove(serverId);
+    m_checks.remove(serverId);
     m_pairings.remove(serverId);
     endRemoveRows();
     emit countChanged();

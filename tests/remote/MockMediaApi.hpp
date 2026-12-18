@@ -25,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "server/HttpServer.hpp"
 
@@ -71,11 +72,18 @@ public:
     // Answers a request in place of the server when it returns a response:
     // a cut body, a stall, a page that is not the contract.
     std::function<std::optional<server::HttpResponse>(const server::HttpRequest &)> intercept;
+    // Keeps the answer to a request it returns true for until `answerHeld()`:
+    // an answer that arrives after a later request's.
+    std::function<bool(const server::HttpRequest &)> hold;
 
     MockMediaApi()
         : m_http(std::make_unique<server::HttpServer>(
               [this](const server::HttpRequest &request,
                      const std::shared_ptr<server::HttpExchange> &exchange) {
+                  if (hold && hold(request)) {
+                      m_held.push_back({request, exchange});
+                      return;
+                  }
                   exchange->respond(handle(request));
               }))
     {
@@ -188,6 +196,20 @@ public:
                                         {QStringLiteral("year"), year > 0 ? QJsonValue(year)
                                                                           : QJsonValue()},
                                         {QStringLiteral("seasons"), QJsonArray()}}}};
+    }
+
+    /// How many requests `hold` is keeping unanswered.
+    [[nodiscard]] qsizetype heldCount() const { return m_held.size(); }
+
+    /// Answers the requests `hold` kept, in the order they came.
+    void answerHeld()
+    {
+        const QList<Held> held = std::exchange(m_held, {});
+        for (const Held &entry : held) {
+            if (entry.exchange->isOpen()) {
+                entry.exchange->respond(handle(entry.request));
+            }
+        }
     }
 
     [[nodiscard]] QList<Logged> requests(const QString &path) const
@@ -498,6 +520,12 @@ private:
         return tapeMachine ? QStringLiteral("tape-machine") : QStringLiteral("marquee-server");
     }
 
+    struct Held
+    {
+        server::HttpRequest request;
+        std::shared_ptr<server::HttpExchange> exchange;
+    };
+    QList<Held> m_held;
     std::unique_ptr<server::HttpServer> m_http;
 };
 
