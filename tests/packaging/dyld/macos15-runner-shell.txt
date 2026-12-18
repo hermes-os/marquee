@@ -1,0 +1,63 @@
+# What dyld printed on GitHub's macos-15 runner (macOS 15.8.3, run
+# 50216602290) for the stand-in app of check-app-starts-test.sh, a bash script,
+# under DYLD_PRINT_LIBRARIES. The runner's dyld honours the variable in
+# /usr/bin/env, /bin/bash and the tools the script runs (System Integrity
+# Protection lets it through there), so each of those programs reports its own
+# executable and the system's libraries, and notes the images it sets aside
+# until first use, 522 or 523 for each program.
+#
+# The notes are the run's own lines, the first four and last two of each
+# program's. The image reports are not in the run's log, which the check keeps
+# them out of; they are written in dyld's format ("<UUID> <path>", one UUID for
+# all) with the four executables that run's check listed as loaded from
+# outside the bundle, and five of the system libraries every program loads.
+# /usr/bin/env execs bash, and the script execs sleep, in the same process;
+# dirname (pid 36715) is a child of the script.
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/bin/env
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libSystem.B.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libsystem_c.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libxpc.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libobjc.A.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+dyld[36712]: move loaded to delayed: XPCSupport
+dyld[36712]: move loaded to delayed: CoreFoundation
+dyld[36712]: move loaded to delayed: libswiftCore.dylib
+dyld[36712]: move loaded to delayed: Foundation
+dyld[36712]: move loaded to delayed: TrustEvaluationAgent
+dyld[36712]: move loaded to delayed: libsasl2.2.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /bin/bash
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libSystem.B.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libsystem_c.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libxpc.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libobjc.A.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+dyld[36712]: move loaded to delayed: XPCSupport
+dyld[36712]: move loaded to delayed: CoreFoundation
+dyld[36712]: move loaded to delayed: libswiftCore.dylib
+dyld[36712]: move loaded to delayed: Foundation
+dyld[36712]: move loaded to delayed: TrustEvaluationAgent
+dyld[36712]: move loaded to delayed: libsasl2.2.dylib
+dyld[36715]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/bin/dirname
+dyld[36715]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libSystem.B.dylib
+dyld[36715]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libsystem_c.dylib
+dyld[36715]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libxpc.dylib
+dyld[36715]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libobjc.A.dylib
+dyld[36715]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+dyld[36715]: move loaded to delayed: XPCSupport
+dyld[36715]: move loaded to delayed: CoreFoundation
+dyld[36715]: move loaded to delayed: libswiftCore.dylib
+dyld[36715]: move loaded to delayed: Foundation
+dyld[36715]: move loaded to delayed: TrustEvaluationAgent
+dyld[36715]: move loaded to delayed: libsasl2.2.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /bin/sleep
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libSystem.B.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libsystem_c.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/system/libxpc.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /usr/lib/libobjc.A.dylib
+dyld[36712]: <4C4C44F6-5555-3144-A1E1-5E5BC5AB4A9F> /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+dyld[36712]: move loaded to delayed: XPCSupport
+dyld[36712]: move loaded to delayed: CoreFoundation
+dyld[36712]: move loaded to delayed: libswiftCore.dylib
+dyld[36712]: move loaded to delayed: Foundation
+dyld[36712]: move loaded to delayed: TrustEvaluationAgent
+dyld[36712]: move loaded to delayed: libsasl2.2.dylib

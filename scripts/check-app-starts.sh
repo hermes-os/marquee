@@ -14,10 +14,15 @@
 #
 # With --bundle (macOS), dyld reports every image the app loads
 # (DYLD_PRINT_LIBRARIES), and the check also fails when one came from outside
-# the bundle and the system's /usr/lib and /System: on the runner, Homebrew's
-# copy of a library can stand in for one the bundle lacks, and the app would
-# start there and not on another Mac.
+# the bundle and the system's /usr and /System (scripts/lib/macos-system-paths.sh):
+# on the runner, Homebrew's copy of a library can stand in for one the bundle
+# lacks, and the app would start there and not on another Mac. Where dyld
+# honours the variable in the system's own programs (GitHub's macOS runners,
+# whose System Integrity Protection lets DYLD_ variables through), it also
+# reports their images, each program its own executable first: a process the
+# app starts is checked as the app is.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/macos-system-paths.sh"
 
 usage() {
     echo "usage: $0 [--bundle <App.app>] <marquee executable> [seconds]" >&2
@@ -80,9 +85,15 @@ fi
 failures=$(grep -E "is not installed|plugin cannot be loaded|Cannot load library|Component is not ready|failed to load component|module \"[^\"]+\" plugin \"[^\"]+\" not found" "$log" || true)
 
 # dyld reports an image as "dyld[<pid>]: <path>", with the image's UUID in
-# angle brackets before the path on recent macOS. Its errors ("dyld[<pid>]:
-# Library not loaded: ...") are not reports and stay in the log shown.
+# angle brackets before the path on recent macOS. macOS 15's dyld also notes,
+# by file name only, each image it sets aside until first use and each it
+# takes up again ("move loaded to delayed: <name>", "move delayed to loaded:
+# <name>"; about a thousand for one shell): every one names an image already
+# reported with its path, so the notes are left out of the check and of the
+# log shown. Its errors ("dyld[<pid>]: Library not loaded: ...") are neither
+# and stay in the log shown.
 image_pattern='^dyld\[[0-9]+\]: (<[^>]*> )?/'
+note_pattern='^dyld\[[0-9]+\]: move (loaded to delayed|delayed to loaded): '
 images=0
 from_bundle=0
 outside=""
@@ -91,10 +102,10 @@ if [[ -n $bundle ]]; then
         path=${line#*]: }
         path=/${path#*/}
         images=$((images + 1))
-        if [[ $path == /usr/lib/* || $path == /System/* ]]; then
+        if system_path "$path"; then
             continue
         fi
-        real=$(realpath "$path" 2>/dev/null || echo "$path")
+        real=$(realpath "$path" 2>/dev/null || normalize "$path")
         if [[ $real == "$bundle"/* ]]; then
             from_bundle=$((from_bundle + 1))
         else
@@ -104,7 +115,7 @@ if [[ -n $bundle ]]; then
 fi
 
 echo "--- $app"
-grep -Ev "$image_pattern" "$log" || true
+grep -Ev -e "$image_pattern" -e "$note_pattern" "$log" || true
 echo "---"
 if [[ $verdict == exited ]]; then
     status=0

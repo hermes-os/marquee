@@ -112,10 +112,11 @@ function(_marquee_run_paths file out)
 endfunction()
 
 # Sets `out` to whether `run_path`, of a file in `loader_dir`, leads out of
-# `bundle`: an absolute path outside the system's /usr/lib and /System (a
-# bundle cannot know where it will be), an @loader_path or @executable_path
-# path that climbs out of it, or anything else, which dyld cannot expand into
-# the bundle (scripts/check-app-bundle.sh fails on the same run paths).
+# `bundle`: an absolute path outside the system's /usr and /System, as
+# scripts/lib/macos-system-paths.sh has them (a bundle cannot know where it
+# will be), an @loader_path or @executable_path path that climbs out of it,
+# or anything else, which dyld cannot expand into the bundle
+# (scripts/check-app-bundle.sh fails on the same run paths).
 function(_marquee_run_path_leads_out run_path loader_dir bundle out)
     get_filename_component(app_name "${bundle}" NAME_WE)
     if(run_path MATCHES "^@loader_path(/.*)?$")
@@ -125,7 +126,9 @@ function(_marquee_run_path_leads_out run_path loader_dir bundle out)
     elseif(run_path MATCHES "^/")
         set(path "${run_path}")
         cmake_path(NORMAL_PATH path)
-        if(path MATCHES "^/(usr/lib|System)(/|$)")
+        if(path MATCHES "^/(usr/local|System/Volumes/Data)(/|$)")
+            set(${out} TRUE PARENT_SCOPE)
+        elseif(path MATCHES "^/(usr|System|bin|sbin)/")
             set(${out} FALSE PARENT_SCOPE)
         else()
             set(${out} TRUE PARENT_SCOPE)

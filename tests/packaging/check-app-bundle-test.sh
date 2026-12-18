@@ -66,6 +66,13 @@ append_command "$app/Contents/Frameworks/libmpv.2.dylib" LC_LOAD_DYLIB /usr/lib/
 expect fail "a load that starts in /usr/lib and climbs out of it" \
     "libmpv.2.dylib loads /usr/lib/../../opt/homebrew/lib/libass.9.dylib, from outside" "$check" "$app"
 
+# /System/Volumes/Data is the firmlink to the writable volume, Homebrew's too.
+app=$(bundle data-volume)
+append_command "$app/Contents/Frameworks/libmpv.2.dylib" LC_LOAD_DYLIB \
+    /System/Volumes/Data/opt/homebrew/lib/libass.9.dylib
+expect fail "a load from Homebrew through the data volume's firmlink" \
+    "libmpv.2.dylib loads /System/Volumes/Data/opt/homebrew/lib/libass.9.dylib, from outside" "$check" "$app"
+
 # Run paths: what macdeployqt leaves (read from the deployed bundle).
 app=$(bundle absolute-rpath)
 append_command "$app/Contents/Frameworks/libjpeg.8.dylib" LC_RPATH /opt/homebrew/Cellar/jpeg-turbo/3.2.1/lib

@@ -25,6 +25,8 @@ plugin=$app/Contents/PlugIns/platforms/libqcocoa.dylib
 xcode_swift=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx
 append_command "$plugin" LC_RPATH @loader_path/../../../../lib
 append_command "$frameworks/libjpeg.8.dylib" LC_RPATH /opt/homebrew/Cellar/jpeg-turbo/3.2.1/lib
+# Homebrew's lib again, through the firmlink /System holds to the data volume.
+append_command "$frameworks/libjpeg.8.dylib" LC_RPATH /System/Volumes/Data/opt/homebrew/lib
 append_command "$frameworks/libmpv.2.dylib" LC_RPATH "$xcode_swift"
 append_command "$frameworks/libmpv.2.dylib" LC_RPATH /usr/lib/swift/../../../opt/homebrew/lib
 append_command "$frameworks/libbrotlicommon.1.dylib" LC_RPATH @loader_path/../../../../../lib
@@ -46,6 +48,7 @@ expect pass "the run paths that lead out are removed" remove
 
 expected="install_name_tool -delete_rpath @loader_path/../../../../../lib $frameworks/libbrotlicommon.1.dylib
 install_name_tool -delete_rpath /opt/homebrew/Cellar/jpeg-turbo/3.2.1/lib $frameworks/libjpeg.8.dylib
+install_name_tool -delete_rpath /System/Volumes/Data/opt/homebrew/lib $frameworks/libjpeg.8.dylib
 install_name_tool -delete_rpath $xcode_swift $frameworks/libmpv.2.dylib
 install_name_tool -delete_rpath /usr/lib/swift/../../../opt/homebrew/lib $frameworks/libmpv.2.dylib
 install_name_tool -delete_rpath /opt/homebrew/lib $app/Contents/MacOS/Marquee

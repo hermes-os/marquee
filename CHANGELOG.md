@@ -81,6 +81,13 @@ intermediate version bump.
   paired": the answer to the check made before the token was there could
   arrive after the answer to the check made with it, and was taken for the
   server's state. Only the latest check of a server counts now.
+- The macOS start check counts the whole system volume (`/usr`, `/bin`,
+  `/sbin`, `/System`) as the system's, so it no longer fails on GitHub's
+  runners, where dyld also reports the system's own programs, and it hides
+  dyld's notes on the images it sets aside. A path into `/usr/local` or
+  through `/System/Volumes/Data`, or one that climbs out with `..`, is not
+  the system's in either bundle check or the run path removal
+  (`scripts/lib/macos-system-paths.sh`).
 
 - `marquee-server` serves the library to phones, tablets and TVs over the
   shared `/api/v1` contract (`docs/MEDIA_API_V1.md`): 6-digit pairing for full

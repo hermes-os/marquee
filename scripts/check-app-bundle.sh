@@ -9,7 +9,8 @@
 # environment variable names another otool) and fails on
 #   - a symbolic link that dangles or leads out of the bundle;
 #   - a library loaded by absolute path from outside the system's own
-#     /usr/lib and /System (Homebrew's /opt/homebrew, /usr/local, a build tree);
+#     /usr and /System (Homebrew's /opt/homebrew, /usr/local, a build tree;
+#     scripts/lib/macos-system-paths.sh);
 #   - a run path (LC_RPATH) that leads out of the bundle: dyld would search it
 #     for every @rpath library, and on a Mac that has something there it would
 #     load that instead of the bundle's copy;
@@ -21,6 +22,7 @@
 # checked: macdeployqt leaves the Homebrew name on a library it reached through
 # an @rpath reference (libbrotlicommon), and `otool -L` lists that name first.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/lib/macos-system-paths.sh"
 
 if [[ $# -ne 1 ]]; then
     echo "usage: $0 <App.app>" >&2
@@ -54,31 +56,6 @@ outside() {
     [[ -e $1 ]] || return 1
     real=$(realpath "$1") || return 1
     [[ $real != "$app"/* && $real != "$app" ]]
-}
-
-# `path` with its "." and ".." parts resolved by name, for a path that is not
-# there to ask realpath about (macOS's realpath has no -m).
-normalize() {
-    local part result=""
-    local IFS=/
-    set -f
-    for part in $1; do
-        case $part in
-            "" | .) ;;
-            ..) result=${result%/*} ;;
-            *) result="$result/$part" ;;
-        esac
-    done
-    set +f
-    echo "${result:-/}"
-}
-
-# Whether an absolute path is the system's: /usr/lib or /System, which every
-# Mac has (most of it only in dyld's shared cache, not on disk).
-system_path() {
-    local path
-    path=$(normalize "$1")
-    [[ $path == /usr/lib || $path == /usr/lib/* || $path == /System/* ]]
 }
 
 # The load commands that matter, one per line: "load <name>", "rpath <path>"
