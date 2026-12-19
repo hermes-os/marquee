@@ -69,8 +69,12 @@ endif()
 if(UNIX AND NOT APPLE)
     install(FILES packaging/linux/marquee.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-    install(FILES resources/icons/marquee.svg
-        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+    # The app icon at each of the hicolor theme's sizes (cmake/AppIcons.cmake).
+    foreach(size 16 24 32 48 64 128 256 512)
+        install(FILES packaging/linux/icons/marquee-${size}.png
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps
+            RENAME marquee.png)
+    endforeach()
     install(FILES packaging/linux/marquee.metainfo.xml
         DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 endif()

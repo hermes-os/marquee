@@ -433,6 +433,16 @@ if(NOT WIN32 AND MARQUEE_BASH)
         COMMAND ${MARQUEE_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/packaging/check-app-starts-test.sh)
 endif()
 
+# The committed app icons against what the master artwork makes
+# (cmake/AppIcons.cmake), and the web app's references to them.
+qt_add_executable(tst_app_icons packaging/tst_app_icons.cpp)
+marquee_console_program(tst_app_icons)
+target_link_libraries(tst_app_icons PRIVATE marquee_app_icons Qt6::Test)
+target_compile_definitions(tst_app_icons PRIVATE MARQUEE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+marquee_set_project_warnings(tst_app_icons)
+marquee_enable_sanitizers(tst_app_icons)
+add_test(NAME tst_app_icons COMMAND tst_app_icons)
+
 # The standalone media server and the web client it serves.
 add_subdirectory(remote)
 # The server's process checks read /proc and signal processes: Linux only.

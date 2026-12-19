@@ -4,7 +4,7 @@
 // when the app's own offline copy is gone and the server cannot be reached.
 // Streams, progress and everything else go straight to the network.
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL_CACHE = `marquee-shell-${VERSION}`;
 const ARTWORK_CACHE = 'marquee-art-v1';
 const CATALOG_CACHE = 'marquee-catalog-v1';
@@ -21,11 +21,13 @@ const SHELL = [
   'js/store.js',
   'js/story.js',
   'js/ui.js',
-  'icons/icon.svg',
+  'icons/favicon-16.png',
+  'icons/favicon-32.png',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/maskable-512.png',
   'icons/apple-touch-icon.png',
+  'icons/play-mark.svg',
 ];
 const NAVIGATION_TIMEOUT_MS = 4000;
 

@@ -6,6 +6,16 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- Marquee's app icon is the film-strip M everywhere, not only on the Mac: the
+  web app's browser tab, its phone home-screen and install icons (Android's
+  maskable icon keeps the whole M inside the round mask, and the iPhone icon
+  is opaque), the Linux launcher (PNGs at the hicolor sizes in place of the
+  play-button SVG) and the Windows `.ico`. Each is scaled and cropped from
+  `Marquee-app-icon.png` by `cmake --build <build> --target app-icons`, and
+  `tst_app_icons` fails when a committed icon stops matching the master. A
+  phone that opened the web app before gets the new icons through a new
+  service-worker shell cache. The play-button mark beside the name on the web
+  app's Connect screen and Home's library-scan logo stay as they were.
 - The desktop app streams from media servers beside local folders: a Marquee
   server or a Tape Machine on the LAN, over Tailscale, or behind an HTTPS
   tunnel. Settings has a Media Servers section to add one by its address,

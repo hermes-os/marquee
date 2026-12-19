@@ -660,7 +660,7 @@ function viewConnect() {
   h('label', { class: 'check-row', for: 'kids-device' }, kids, h('span', { text: 'This is a Kids device (Kids profiles only, no cloud)' })),
   error, submit);
   return h('div', { class: 'page narrow' },
-    h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg', alt: '', class: 'brand-icon' }), h('span', { class: 'wordmark-large', text: 'Marquee' })),
+    h('div', { class: 'brand' }, h('img', { src: 'icons/play-mark.svg', alt: '', class: 'brand-icon' }), h('span', { class: 'wordmark-large', text: 'Marquee' })),
     h('h1', { class: 'page-title', text: 'Connect to your library' }), form,
     state.prefs.servers.length > 0 ? h('a', { class: 'link', href: '#/settings', text: 'Back to saved servers' }) : null);
 }

@@ -694,9 +694,9 @@ FocusScope {
             }
 
             // :440-458 breathes the logo between 0.85 and 1.15 over 2.2
-            // seconds. The released asset is the play-button logo the
-            // application icon is drawn from; v3's own shipped icon is that
-            // same mark.
+            // seconds. The released asset is the play-button logo, and this
+            // is that same mark; the app icon is the film-strip M
+            // (cmake/AppIcons.cmake).
             Image {
                 id: scanLogo
                 objectName: "libraryScanLogo"
@@ -705,7 +705,7 @@ FocusScope {
                 width: Theme.scaled(88, 128, root.leanBack)
                 height: width
                 fillMode: Image.PreserveAspectFit
-                source: "../../resources/icons/marquee.svg"
+                source: "../../resources/icons/play-mark.svg"
                 sourceSize.width: width
                 sourceSize.height: height
 

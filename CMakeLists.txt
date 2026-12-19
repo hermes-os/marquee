@@ -104,7 +104,7 @@ qt_add_qml_module(marquee_core
         qml/screens/WelcomeScreen.qml
 
     RESOURCES
-        resources/icons/marquee.svg
+        resources/icons/play-mark.svg
         resources/interactive/bandersnatch.json
         qml/components/SoftShadowCache.js
         qml/components/SymbolPaths.js
@@ -317,6 +317,8 @@ endif()
 if(WIN32)
     target_sources(marquee PRIVATE packaging/windows/marquee.rc)
 endif()
+
+include(cmake/AppIcons.cmake)
 
 include(cmake/Packaging.cmake)
 
