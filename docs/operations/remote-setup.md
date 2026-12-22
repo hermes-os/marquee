@@ -1,17 +1,16 @@
 ---
-summary: Reference for the retired macOS theater host's Hammerspoon remote bridge; the Omarchy remote input path is not defined yet.
+summary: Reference for the retired macOS theater host's Hammerspoon remote bridge; v3 takes keyboard and media-key events.
 read_when:
   - Looking up how the retired macOS theater host translated its remote into Marquee keyboard events.
-  - Defining the Omarchy remote input path and comparing it with the key map this bridge produced.
+  - Comparing v3's key handling with the key map this bridge produced.
 ---
 
 # Remote Setup
 
 **Status: retired reference.** This describes the macOS theater host that ran the
 Swift v2 app. Marquee v3 on Omarchy does not use Hammerspoon, and
-`scripts/hammerspoon/` is unmaintained. v3 starts with keyboard and media-key
-events; whether the theater remote needs a lower-level integration is an open
-question tracked in `issues.md`. Nothing below is a v3 setup step.
+`scripts/hammerspoon/` is unmaintained. v3 takes keyboard and media-key
+events. Nothing below is a v3 setup step.
 
 Marquee's physical remote bridge was host-local. Shared behavior lives in
 `scripts/hammerspoon/init.lua`; local network configuration stayed outside Git.

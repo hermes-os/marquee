@@ -2,7 +2,7 @@
 summary: Marquee v3 design - the C++23/Qt 6/QML/libmpv/SQLite architecture, product contract, boundaries, and acceptance bar for the Omarchy build.
 read_when:
   - Designing or reviewing Marquee v3 code, boundaries, catalog schema, playback, or packaging.
-  - Checking the v3 product contract (offline-first, profile rules, storage sources, Nostalgia TV, Pi) before changing it.
+  - Checking the v3 product contract (offline-first, profile rules, reaching the library through `marquee-server`) before changing it.
 ---
 
 # Marquee v3 architecture
@@ -336,14 +336,11 @@ the old implementation architecture forward.
   deliver the rewrite in independently useful milestones.
 - Establish isolated automated tests, Arch packaging, and release verification
   before treating v3 as the daily-driver replacement.
-- Keep one shared v3 codebase for the Linux x86_64 desktop build and the ARM64
-  Raspberry Pi 5 appliance build; publish platform-specific packages/images
-  rather than maintaining platform forks.
-- Support local media on the Pi from an SD-card source, a USB drive, or a
-  mounted NAS while keeping the catalog, artwork cache, settings, and playback
-  state on the Pi.
-- Add profile-aware Nostalgia TV as an internal Marquee route alongside the
-  movie-only Play Something action, using the same catalog and player.
+- Reach one library from every screen in the house and away from it: the
+  machine that holds the files runs `marquee-server`, and the desktop app,
+  phones and tablets stream from it over the LAN, Tailscale or an HTTPS
+  tunnel through the `/api/v1` contract (`docs/MEDIA_API_V1.md`), as a
+  Jellyfin server is reached.
 
 ## Non-Goals
 
@@ -351,254 +348,19 @@ the old implementation architecture forward.
 - Mechanically porting SwiftUI view files or retaining Apple frameworks for
   familiarity; the released rendered design and interaction contract remain
   mandatory v3 acceptance requirements.
-- Adding arbitrary network streaming, mandatory TMDB access, multiple playback
-  backends, or unrelated distribution formats before a real requirement
-  justifies them. A user-mounted NAS root and the ARM64 Pi package/image are
-  explicit v3 requirements, not app-level streaming or a second codebase.
+- Adding mandatory TMDB access, multiple playback backends, or unrelated
+  distribution formats before a real requirement justifies them. Streaming
+  comes from a Marquee server or a Tape Machine over `/api/v1`, not from
+  arbitrary network sources.
+- A Raspberry Pi appliance, Nostalgia TV channels and a storage-source
+  registry (stable identity for SD cards, USB drives and NAS mounts). They
+  were the plan from October to December 2026 and were retired on 2026-12-22
+  in favour of reaching the library remotely through `marquee-server`
+  (ADR-002). No code was written for them.
 - Requiring macOS catalog import before the fresh v3 schema and scanner are
   stable.
 
 ## Decisions
-
-### 0. v3 product scope addition: Pi storage and Nostalgia TV
-
-This is an intentional v3 product expansion, not a second application and not
-an attempt to embed the standalone Python NostalgiaBox runtime. Marquee remains
-one product with shared catalog, profiles, navigation, QML presentation, and
-libmpv playback. The release family has separate artifacts for each supported
-target:
-
-```text
-shared v3 source
-       |
-       +-- Linux x86_64 desktop package
-       +-- Linux ARM64 Raspberry Pi 5 package/image
-       `-- future macOS v3 artifact, only if a v3 macOS target is approved
-```
-
-### Product contract
-
-- **Play Something is movie-only.** Its query and controller contract must
-  include `media_kind = movie`; a TV episode must never be selected by this
-  action, recommendation, or random-play path.
-- **Nostalgia TV is television-only.** It is a sidebar route near Play
-  Something that plays episodes through named, channel-style lineups rather
-  than presenting another movie grid.
-- **Entering Nostalgia TV stays inside Marquee.** It uses the existing route
-  history, focus restoration, player lifecycle, and Back/Escape behavior. Exit
-  stops or pauses the channel session and returns to the exact previous
-  Marquee surface and logical focus target.
-- **Profiles own the visible channel lineup and media allowlist.** The Kids
-  profile can expose age-appropriate cartoons, educational/family shows, and
-  era-specific children's channels. The Adult profile can expose classic
-  sitcoms, westerns, dramas, mysteries, and 70s/80s/90s lineups. The profile
-  boundary applies to browsing, search, Play Something, autoplay, channel
-  switching, and direct playback; hiding an adult channel in QML is not enough.
-- **A channel is data, not a hard-coded folder convention.** A channel has a
-  stable ID, number, name, era/genre labels, profile or maturity scope, an
-  ordered media selector, and a playback mode such as random, resume, or
-  broadcast-clock scheduling. Channel membership references catalog media; it
-  does not duplicate files or media rows.
-- **The Pi targets 1080p first.** Hardware-accelerated H.264 playback and
-  normal Qt/libmpv overlays are the initial acceptance bar. CRT treatment,
-  4:3 presentation, channel banners, and other NostalgiaBox-inspired effects
-  must have a performance-safe fallback on Pi.
-
-### Storage boundary
-
-Storage is an external filesystem/network boundary. Keep it below the catalog,
-profile, and channel layers so those features do not care whether an episode
-came from an SD card, USB drive, or NAS.
-
-#### Storage sources and roots
-
-Introduce a source registry rather than expanding `SettingsStore::libraryRoots`
-into platform-specific conditionals:
-
-```text
-StorageSource
-├── id                 stable application UUID
-├── kind               sd | usb | nas
-├── displayName
-├── stableIdentity     filesystem UUID, udev identity, or server/share identity
-├── mountPath          current local path, when available
-├── available
-└── lastSeenAt
-
-MediaRoot
-├── id
-├── storageSourceId
-├── relativePath       path below the source mount
-├── contentKind        movies | tv | nostalgia
-├── displayName
-└── scanEnabled
-```
-
-The source identity, not `/dev/sdX` or a transient mount path, reconnects a
-removable device to its existing catalog. The source/root migration must keep
-the current v3 `library_roots` records readable and preserve media IDs,
-watch-progress rows, and artwork references while adding source kind and
-stable identity. Profile scope belongs to catalog queries and channel
-definitions, not to the physical root, so one source can serve both profiles.
-
-The three Pi modes are:
-
-1. **SD card:** support a dedicated media partition or media card without
-   scanning the operating-system partition as a library. The final Pi image
-   must reserve application state and leave the media layout explicit rather
-   than silently filling the boot volume.
-2. **USB drive:** support locally attached flash, SSD, or HDD media through a
-   stable filesystem identity. Do not persist device-letter assumptions. The
-   Pi setup documentation must call out powered enclosures/hubs for drives
-   that need more power.
-3. **NAS:** consume a user-mounted SMB/CIFS or NFS share as a local-looking
-   media root. Local Wi-Fi is sufficient for the first path; Ethernet is the
-   reliability option. Tailscale is optional for a remote NAS or subnet route,
-   and its credentials/routing belong to the OS/network setup, not ordinary
-   Marquee settings.
-
-Multiple sources may be enabled at once. The Pi stores the SQLite catalog,
-artwork/thumbnails, settings, and profile/channel state locally; it does not
-copy the NAS library merely to make it playable.
-
-#### Mount and availability rules
-
-- The platform/storage layer reports source readiness to `CatalogService`; it
-  does not make QML or the scanner guess whether a path is a mount.
-- A missing or disconnected source becomes `unavailable`, not an empty root.
-  Existing catalog rows, artwork and watch state are kept and are not deleted
-  by a failed scan, and they return with the next scan that reads the root.
-  While the root is unavailable its titles are on no surface (Home, the hero,
-  Movies, TV Shows, Search, Play Something): a path on a missing mount can
-  block the GUI thread for the mount's whole device timeout, so the GUI thread
-  never stats, opens or lists a root path and reads the availability the
-  catalog worker cached. Home keeps a notice naming the missing folder for as
-  long as it is missing, and an empty Home says where to add folders.
-- A NAS that drops during playback produces a controlled library/playback
-  error and retry state. It must not silently advance through missing files or
-  rewrite the catalog as if the media had been removed.
-- The Pi setup flow may test and request a mount, but Marquee must not store
-  NAS passwords in `QSettings`, logs, the catalog, or channel definitions.
-- The desktop build consumes the same normalized source events but does not
-  assume Pi-specific automount, HDMI-CEC, or systemd behavior.
-
-### TV catalog and profile policy
-
-The TV catalog must produce real show, season, and episode identity,
-including series title, season/episode numbers, episode title, air year, and
-ordering. The catalog may start with folder and `SxxEyy` parsing, but the
-resulting channel selectors must query structured episode data rather than
-reparse filenames in QML.
-
-Add channel definitions and, if useful for query performance, materialized
-channel membership in a later forward-only SQLite migration. The definition
-needs at least:
-
-```text
-channel ID / number / display name
-profile or maturity scope
-era and genre labels
-episode selector or collection ID
-ordering mode: random | resume | broadcast
-enabled state and optional schedule metadata
-```
-
-`ProfileController` supplies the active profile to every catalog projection.
-`CatalogService`, `Search`, `PlaySomethingController`, and
-`NostalgiaController` all apply the same allowlist before returning a playable
-item. Unclassified content is excluded from Kids channels until explicitly
-approved. QML may render the resulting projection but may not implement the
-policy.
-
-### Nostalgia TV route and playback
-
-Add an explicit `NostalgiaTv` route to `NavigationController`, a
-`NostalgiaController`/channel repository to the C++ domain layer, and a
-`NostalgiaTvScreen.qml` surface loaded by `Main.qml`. `Sidebar.qml` gets a
-Nostalgia TV entry beside the existing Play Something affordance.
-
-The controller owns:
-
-- the active profile and permitted channel lineup;
-- channel selection and channel-number navigation;
-- deterministic random selection, persistent resume, and optional
-  broadcast-clock tune-in offsets;
-- episode-end advancement and next-episode behavior;
-- channel banner/OSD state and the profile-safe error state; and
-- restoration of the previous route/focus target when the user exits.
-
-Nostalgia playback uses the same future shared `MpvCore`/`PlayerController`
-that normal movie and episode playback use. A channel queue may preload or
-replace the next episode, but there must not be a second libmpv handle for the
-same session. Do not launch the Python NostalgiaBox process from Marquee: a
-second fullscreen app would compete for DRM/Wayland, audio, focus, and remote
-input. Keep NostalgiaBox as a behavioral reference and optional standalone
-hardware-spike tool while the production route is native to Marquee.
-
-#### Retro TV viewer: required presentation layer
-
-The retro viewer is a product requirement, not optional polish. The integration
-must preserve the visual contract already implemented by NostalgiaBox:
-
-- a centred 4:3 picture inside the 16:9 display with pillarbox bars;
-- gentle CRT barrel curvature, rounded screen corners, edge vignette, and
-  configurable scanlines/phosphor treatment;
-- channel-change static or transition filler before the new episode appears;
-- the green phosphor channel banner, volume/mute bar, information messages,
-  and persistent standby screen; and
-- overlay safe-area placement inside the curved 4:3 picture rather than in the
-  black pillarbox bars.
-
-Implement the video treatment as a Marquee-owned libmpv shader/effect in
-Nostalgia mode, starting from NostalgiaBox's generated GLSL behavior. Render
-the channel/volume/message OSD through the native `NostalgiaTvScreen.qml` and
-its controller so it participates in Marquee focus, timers, accessibility, and
-route teardown; matching the appearance does not require carrying the Python
-ASS-overlay implementation into the application.
-
-The effect is allowed to disable itself when a Pi renderer cannot sustain it,
-but playback must remain correct and the UI must show that the visual effect
-is unavailable rather than silently changing the channel experience. The
-desktop and Pi acceptance gates must separately verify 4:3 geometry, shader
-output, static transition timing, OSD placement/expiry, volume/mute behavior,
-standby, and clean exit back to Marquee.
-
-### Pi runtime and release boundary
-
-The application layer remains portable. The Pi target adds a thin platform
-layer for ARM64 build flags, fullscreen/window startup, hardware-decoding
-validation, HDMI-CEC or evdev/USB remote input, systemd boot/recovery, and
-storage setup documentation. It must not leak mount commands or Pi-only input
-APIs into catalog, profile, channel, or QML code.
-
-The release plan therefore publishes separate artifacts from the same source:
-
-- Linux x86_64 desktop package for laptops/Omarchy.
-- Linux ARM64 Pi package and, once hardware validation passes, a bootable Pi
-  image or image-install guide with SD, USB, and NAS setup.
-- No promise that the shipped macOS v2 binary runs on Pi; macOS v3 is a
-  separate future target.
-
-### Delivery gates for this addition
-
-Do not make Nostalgia TV or Pi hardware block the first movie-only vertical
-slice. Add the work only after the shared catalog, profiles, TV hierarchy,
-route history, and player lifecycle have owners and tests. The smallest useful
-order is:
-
-```text
-movie-only v3 foundation
-        -> TV shows / seasons / episodes
-        -> profile allowlists and movie-only Play Something
-        -> storage source registry and unavailable-source behavior
-        -> Pi SD / USB / NAS setup and ARM64 playback spike
-        -> Nostalgia TV route and one channel
-        -> channel scheduling, OSD/CRT effects, remote, and release polish
-```
-
-Each arrow is independently testable and landable. A Pi package is not called
-compatible until a real Pi 5, display, audio path, remote, and at least one
-sample from each storage mode have passed the acceptance gate below.
 
 ### 1. Final recommendation
 
@@ -709,7 +471,7 @@ Router  Catalog  Storage    Playback
        SQLite  mounts/roots  libmpv
           \       |          /
            \      v         /
-            profile/channel projections
+            profile projections
 ```
 
 Recommended domain owners:
@@ -717,14 +479,13 @@ Recommended domain owners:
 ```text
 ApplicationController
 ├── NavigationController
-├── StorageSourceRegistry / MountMonitor
+├── RemoteServers / RemoteSync / ServerStore
 ├── CatalogService
 │   ├── CatalogDatabase
 │   ├── LibraryScanner
 │   ├── LibraryModel
 │   └── HomeProjectionModel
 ├── ProfileController
-├── NostalgiaController / ChannelRepository
 ├── PlayerController / MpvVideoItem
 ├── ArtworkResolver
 ├── MetadataService
@@ -750,7 +511,7 @@ QML must not:
 - own watch progress
 - perform blocking work
 - decide catalog identity
-- resolve storage mounts or stable source identity
+- resolve library roots, their availability or a server's address
 - enforce profile and maturity policy in the view
 - directly manage libmpv lifecycle
 
@@ -759,7 +520,6 @@ C++ may expose deliberate Qt-facing APIs such as:
 ```cpp
 Q_INVOKABLE void scanLibraries();
 Q_INVOKABLE void openMedia(const QString &mediaId);
-Q_INVOKABLE void openNostalgiaTv();
 Q_INVOKABLE void goBack();
 Q_INVOKABLE void togglePause();
 ```
@@ -848,11 +608,11 @@ marquee/
 │   │   ├── NavigationController.hpp
 │   │   └── NavigationController.cpp
 │   │
-│   ├── storage/
-│   │   ├── StorageSource.hpp
-│   │   ├── StorageSourceRegistry.cpp
-│   │   ├── MountMonitor.hpp
-│   │   └── MountMonitor.cpp
+│   ├── remote/
+│   │   ├── MediaApi.hpp
+│   │   ├── RemoteSync.cpp
+│   │   ├── RemoteServers.cpp
+│   │   └── ServerStore.cpp
 │   │
 │   ├── catalog/
 │   │   ├── CatalogDatabase.hpp
@@ -885,12 +645,6 @@ marquee/
 │   │   ├── ProfileController.hpp
 │   │   ├── ProfileController.cpp
 │   │   └── ProfileRepository.cpp
-│   │
-│   ├── nostalgia/
-│   │   ├── NostalgiaController.hpp
-│   │   ├── NostalgiaController.cpp
-│   │   ├── ChannelRepository.hpp
-│   │   └── ChannelRepository.cpp
 │   │
 │   ├── artwork/
 │   │   ├── ArtworkResolver.hpp
@@ -926,7 +680,6 @@ marquee/
 │       ├── SearchScreen.qml
 │       ├── DetailsScreen.qml
 │       ├── PlayerScreen.qml
-│       ├── NostalgiaTvScreen.qml
 │       ├── ProfilePickerScreen.qml
 │       └── SettingsScreen.qml
 │
@@ -944,9 +697,6 @@ marquee/
 │
 ├── packaging/
 │   ├── arch/PKGBUILD
-│   ├── pi/
-│   │   ├── marquee.service
-│   │   └── storage-setup.md
 │   ├── marquee.desktop
 │   └── icons/
 │
@@ -1474,12 +1224,10 @@ const QByteArray tmdbKey = qgetenv("TMDB_API_KEY");
 
 Never print the credential in logs.
 
-The simple `libraryRoots` setting is sufficient for the first movie-only
-vertical slice. Before storage sources land, the settings surface must manage
-`StorageSource` and `MediaRoot` records instead: source type, display name,
-availability, test/retry action, and the content roots assigned to Movies or
-TV. Mount credentials remain an OS/network concern and never become a
-Marquee setting.
+Library roots are plain paths (`libraryRoots`, `tvShowsRoots`), and media
+servers are kept beside them in `servers.json`, with their tokens in
+`server-tokens.json` (see the media-server implementation note above). Mount
+credentials remain an OS/network concern and never become a Marquee setting.
 
 ---
 
@@ -1949,11 +1697,6 @@ struct LibraryRoot
 ```
 
 The configured root ID remains stable even if the mounted device details change.
-For Pi storage, `LibraryRoot` is the catalog projection of a stable
-`StorageSource` plus a relative path; the current absolute `path` remains a
-resolved runtime location, not the source identity. A later migration must be
-able to relink an SD card or USB drive at a new mount path and reconnect a NAS
-after its mount becomes ready.
 
 At scan time:
 
@@ -3834,14 +3577,10 @@ Integration tests:
 - exercise a film, a mid-season episode, and a final episode so the HUD exposes
   Next Episode only when an ordered successor exists
 - confirm settings and paths use test mode
-- disconnect an SD/USB/NAS fixture source and verify rows remain cataloged,
-  the source is unavailable, and a later reconnect resumes scanning
-- parse a show/season/episode fixture and verify channel selectors use episode
-  identity rather than filename parsing in the UI
-- exercise deterministic random, resume, and broadcast-clock channel selection
-  with a fixed clock and seed
-- prove a NAS/read failure becomes a controlled retry/error state rather than
-  an empty library or silent autoplay advance
+- take a fixture root away and verify its rows remain cataloged, the root is
+  unavailable, and a later rescan brings it back
+- prove an unreadable root or a failed server request becomes a controlled
+  unavailable state rather than an empty library or a deleted row
 
 QML tests:
 
@@ -3852,10 +3591,8 @@ QML tests:
 - transport-control traversal when conditional controls appear and disappear
 - identical focus-following viewport targets on Home and non-home browse
   surfaces, with animated intermediate offsets disabled by Reduce Motion
-- Sidebar entry, Nostalgia TV route entry/exit, previous-route focus
-  restoration, channel switching, and profile-lineup replacement
 - Play Something never selects an episode, and Kids projections never expose
-  an adult channel or unapproved media item
+  an unapproved media item
 
 #### Test CMake file
 
@@ -4069,10 +3806,8 @@ makepkg -sri
 
 Do not ship `SKIP` checksums for an actual release.
 
-The source package is shared, but release jobs must produce and test separate
-x86_64 and aarch64 artifacts. The Pi release adds its systemd boot/recovery
-unit, storage setup documentation, and eventual image/install flow; the
-desktop package must not assume Pi automount, HDMI-CEC, or NAS credentials.
+The source package is shared, and the release workflow builds and tests
+separate Linux x86_64 and ARM64 artifacts (`.github/workflows/v3-desktop.yml`).
 
 ---
 
@@ -4144,40 +3879,7 @@ Anything beyond this list is valuable, but it should not block proving the found
 
 ---
 
-### 40. Acceptance for Pi and Nostalgia TV
-
-This is a later product gate; it does not enlarge the first usable movie-only
-build. It is complete only when all of these are true:
-
-- The same v3 source builds a tested Linux x86_64 artifact and a tested
-  Linux ARM64 artifact.
-- A Pi 5 boots Marquee fullscreen and recovers cleanly through its service
-  path.
-- A configured SD source scans and plays a 1080p fixture without scanning
-  or filling the OS partition.
-- A configured USB source reconnects by stable identity after unplug/replug
-  and preserves its catalog rows while absent.
-- A mounted NAS plays over the intended Wi-Fi path; a Tailscale/subnet
-  path is tested separately when used, without credentials in Marquee.
-- NAS or removable-source loss shows an unavailable/retry state rather
-  than an empty library or silent catalog deletion.
-- Kids and Adult profiles expose only their permitted channels and media
-  across browse, search, Play Something, autoplay, and channel switching.
-- Play Something never selects a TV episode.
-- Nostalgia TV enters from the sidebar, plays episode channels through the
-  shared player, switches channels, and returns to the prior focus target.
-- Nostalgia TV preserves the 4:3 viewer, CRT treatment, static transition,
-  phosphor-green channel/volume OSD, standby, and safe-area placement.
-- The CRT/OSD layer can be disabled safely on Pi hardware without breaking
-  playback, and the fallback is covered by an explicit acceptance test.
-- CEC, keyboard/media-key, or the selected USB/evdev remote path passes
-  the physical-input test without Pi-specific code leaking into QML.
-- 1080p playback and overlays pass on the target display; heavier 4K/HEVC
-  behavior is documented separately unless hardware testing proves it.
-
----
-
-### 41. Things not to do
+### 40. Things not to do
 
 - Do not retain Swift merely to preserve familiar syntax.
 - Do not port SwiftUI view bodies into imperative C++.
@@ -4198,7 +3900,7 @@ build. It is complete only when all of these are true:
 
 ---
 
-### 42. Implementation decision record
+### 41. Implementation decision record
 
 These decisions are durable. Do not reopen them casually; a change to one is a
 new decision recorded here.
@@ -4228,9 +3930,38 @@ Marquee for Omarchy uses C++23, Qt 6/QML, libmpv, SQLite, and CMake.
 - Automated tests use isolated data roots.
 ```
 
+```markdown
+# ADR-002: The library is reached through marquee-server, not an appliance
+
+ ## Decision
+
+A library on another machine is reached through `marquee-server` and the
+`/api/v1` contract (`docs/MEDIA_API_V1.md`), over the LAN, Tailscale or an
+HTTPS tunnel, from the desktop app, the web app and other clients. The
+Raspberry Pi 5 appliance, Nostalgia TV and the storage-source registry
+planned beside them are retired. Decided by the owner on 2026-12-22, after
+the server, the desktop client and the web app had landed.
+
+ ## Reasons
+
+- One library, several screens, some of them away from home: a server and
+  clients answer that; an appliance beside each screen does not.
+- The server shares the desktop's catalog and watch progress, so nothing is
+  synchronised twice.
+- Library roots stay plain paths. A root that is missing keeps its rows, which
+  is the part of the storage-source design the product needed.
+
+ ## Constraints
+
+- No response of the server carries a filesystem path; tokens travel only in
+  the `Authorization` header and are stored hashed on the server.
+- A server that stops answering never empties or freezes the library.
+- Streaming is from a Marquee server or a Tape Machine only.
+```
+
 ---
 
-### 43. Primary references
+### 42. Primary references
 
 Use current upstream documentation while implementing; APIs and compositor configuration can change.
 

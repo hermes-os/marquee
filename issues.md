@@ -226,21 +226,22 @@ test that cannot fail would go unnoticed.
 Found: retired plan listed the reverted-source red runs as owed; re-checked that
 the tests exist at 81c8fa8.
 
-## Display-backed and theater-host proof is missing
+## Hardware decoding, audio routing and HUD pacing are not recorded
 Where: `tests/playback/tst_playback.cpp` (its render cases skip without an
 OpenGL scene graph; nine at ab91a38), `src/ui/FocusRing.cpp` (OpenGL branch), `src/playback/MpvVideoItem.cpp`,
 `tests/browse/tst_library_browse.cpp` (lean-back boundary cases skip as an
 unsupported fixture when the compositor grants a wider window).
-What happens: the headless gate passes with those cases skipped. Home, Movies,
-TV Shows, details, and the empty, loading, and failure states have never had
-display-backed visual acceptance, and no physical-remote pass is recorded.
-Unproven on the theater host: 4K and HEVC decode, hardware decoding on the GPU, PipeWire routing,
-repeated fullscreen, whether HUD animation is paced by the film's frame rate
-(`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME`), the focus-ring blend on the GPU, and a
-two-minute SDR playback with the HUD cycling for a picture-brightness shift. The
-app also never logs which decoder libmpv selected, so hardware decode cannot be
-confirmed from its output.
-Found: `ctest` skip counts and source read at 81c8fa8.
+What happens: the owner runs Marquee on the theater host and watches from it,
+so launch, browsing, focus and playback work on a display; the headless gate
+skips the render cases and proves none of it. What no record shows: 4K and
+HEVC decode, which decoder libmpv picks (the app never logs it, so hardware
+decoding cannot be confirmed from its output), PipeWire routing, repeated
+fullscreen, whether HUD animation is paced by the film's frame rate
+(`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME`), the focus-ring blend on the GPU,
+and a two-minute SDR playback with the HUD cycling for a picture-brightness
+shift. `docs/RUNTIME_SMOKE_TEST.md` is the checklist for a recorded run.
+Found: `ctest` skip counts and source read at 81c8fa8; the owner's account of
+daily use, 2026-12-22.
 
 ## Playback under host memory pressure is unmeasured on v3
 Where: `src/playback/MpvVideoItem.cpp`, `qml/screens/PlayerScreen.qml`;
@@ -259,22 +260,6 @@ package. Nothing collects crash logs.
 Found: `git ls-files` and `git grep sanitiz` at 81c8fa8; re-checked when the
 packages were added.
 
-## Storage sources are not built
-Where: `src/catalog/`, `src/settings/SettingsStore.*` (`libraryRoots`,
-`tvShowsRoots` are bare paths).
-What happens: there is no source registry. A removable or network drive is
-identified only by its current path, with no stable identity, kind (SD, USB,
-NAS), or availability state beyond "root unavailable". The design is in
-`docs/ARCHITECTURE_V3.md` (Storage boundary).
-Found: source read at 81c8fa8.
-
-## Nostalgia TV and the Raspberry Pi target are not built
-Where: `src/navigation/NavigationController.hpp` (no route), `src/`
-(no channel model), `CMakeLists.txt` (no ARM64 target).
-What happens: neither the channel route nor a Pi artifact exists. The design is
-in `docs/ARCHITECTURE_V3.md` (Pi storage and Nostalgia TV).
-Found: source read at 81c8fa8.
-
 ## Swift and Xcode build tooling still ships beside the v3 gate
 Where: `scripts/quality-gate.sh`, `scripts/toolchain-quality-gate.sh`,
 `scripts/build-qa-app.sh`, `scripts/build-local.sh`, `scripts/diagnose-build.sh`,
@@ -287,19 +272,6 @@ that is never built, but nothing stops a run of `quality-gate.sh`, and the
 scripts' own headers still describe Mac builds and releases.
 Found: `ls scripts` and the script headers at 81c8fa8, while retiring the Mac gate
 from the docs.
-
-## Open product questions
-Where: `docs/ARCHITECTURE_V3.md`.
-What happens: these have no decision: whether the theater remote works through
-keyboard and media-key events alone (`scripts/hammerspoon/` is macOS-only and
-unmaintained); Pi image layout (separate media SD card, second partition, or
-both) and first-release filesystems; USB automount ownership and stable volume
-identity; SMB/CIFS versus NFS and the mount-ready and retry policy over Wi-Fi and
-Tailscale; how channel membership is authored and how unclassified Kids items
-are approved; Wayland compositor versus EGLFS on the Pi; whether standalone
-NostalgiaBox stays installable; and whether importing the v2 catalog is worth the
-migration.
-Found: the retired plan's Open Questions section.
 
 ## Kids loose-file check stalls the GUI thread when a library root is offline
 Where: `ApplicationController::isRefusedLooseFile` and `playLocalFile` in `src/app/ApplicationController.cpp`.
