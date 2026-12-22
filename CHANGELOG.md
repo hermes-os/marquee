@@ -6,6 +6,9 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- The design no longer plans a Raspberry Pi appliance, Nostalgia TV channels or
+  a storage-source registry: a library on another machine is reached through
+  `marquee-server` (ADR-002 in `docs/ARCHITECTURE_V3.md`).
 - Marquee's app icon is the film-strip M everywhere, not only on the Mac: the
   web app's browser tab, its phone home-screen and install icons (Android's
   maskable icon keeps the whole M inside the round mask, and the iPhone icon
