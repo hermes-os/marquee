@@ -348,6 +348,34 @@ private slots:
         QCOMPARE(done.progress, 1.0);
     }
 
+    // A server older than the flags, and Tape Machine for each title, sends
+    // no `available`; a server other than Tape Machine sends no
+    // `library_available`. Neither absence keeps a title from playing.
+    void aTitleOrCatalogWithoutTheFlagsIsAvailable()
+    {
+        const QJsonObject movie{{QStringLiteral("id"), QStringLiteral("m-1")},
+                                {QStringLiteral("kind"), QStringLiteral("movie")},
+                                {QStringLiteral("title"), QStringLiteral("Arrival")}};
+        QVERIFY(remote::parseTitle(movie).available);
+        QJsonObject away = movie;
+        away.insert(QStringLiteral("available"), false);
+        QVERIFY(!remote::parseTitle(away).available);
+
+        const std::optional<RemoteCatalogPage> page = remote::parseCatalog(
+            QJsonObject{{QStringLiteral("full"), true},
+                        {QStringLiteral("titles"), QJsonArray{movie}}});
+        QVERIFY(page);
+        QVERIFY(page->libraryAvailable);
+        QCOMPARE(page->titles.size(), 1);
+        QVERIFY(page->titles.first().available);
+        const std::optional<RemoteCatalogPage> unreadable = remote::parseCatalog(
+            QJsonObject{{QStringLiteral("full"), true},
+                        {QStringLiteral("library_available"), false},
+                        {QStringLiteral("titles"), QJsonArray{movie}}});
+        QVERIFY(unreadable);
+        QVERIFY(!unreadable->libraryAvailable);
+    }
+
     // Only an answer that reads as the contract counts: a page that merely
     // answers 200 is neither a server's capabilities nor its catalog.
     void refusesWhatIsNotTheContract()

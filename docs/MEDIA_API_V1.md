@@ -162,7 +162,8 @@ just replaces its copy whenever `full` is true.
              "air_date": "…", "…": "…"}],
  "shows": [{"id": "s-…", "title": "…", "sort_title": "…", "year": 2010,
             "seasons": [1, 2], "episode_count": 20, "genres": [], "maturity": "teen",
-            "maturity_level": 2, "artwork": {"poster": true, "fanart": false}}],
+            "maturity_level": 2, "available": true,
+            "artwork": {"poster": true, "fanart": false}}],
  "removed": []}
 ```
 
@@ -174,7 +175,11 @@ with the same library agree on every id.
 `available: false` means the title's library root is offline right now; it
 stays in the catalog and its progress is kept. Its stream, subtitles and
 sidecar artwork answer `503 source_unavailable`, so a client lists the title
-without offering to play it. `unavailable_sources` counts the offline roots.
+without offering to play it. A show is `available` while any of its episodes
+is. `unavailable_sources` counts the offline roots. A client reads a title
+without `available`, or a catalog without `library_available`, as available,
+so a server that sends neither still plays everywhere; a client that reads
+neither lists an offline title as playable, and its stream answers the 503.
 Tape Machine sends no `available`. Its catalog's `library_available: false`
 means it cannot read its library, and the desktop app treats every title of
 that server as unavailable until it reads `true` again. While the first scan runs the catalog answers
