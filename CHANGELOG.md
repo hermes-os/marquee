@@ -38,6 +38,13 @@ intermediate version bump.
   an error in Settings, which says that the address redirects elsewhere, and
   Play refuses its titles. It read online and let Play through to a stream
   that might not open, and its connection test gave only the status code.
+- When pkg-config cannot read all of `mpv.pc`, because a package that `mpv.pc`
+  requires privately is missing, the build finds libmpv and its headers where
+  `mpv.pc` says they are and warns, or stops with an error, also under CMake
+  4.5 with pkg-config 0.29 or a pkgconf before 2.4, and with pkgconf 2.1 to
+  2.3 under any CMake. There it took libmpv without its include folder, so a
+  build could miss `mpv/client.h`, or a libmpv that was not there. Configured
+  again once the package is installed, the build uses pkg-config's answer.
 - Marquee's app icon is the film-strip M everywhere, not only on the Mac: the
   web app's browser tab, its phone home-screen and install icons (Android's
   maskable icon keeps the whole M inside the round mask, and the iPhone icon

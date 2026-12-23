@@ -391,9 +391,10 @@ marquee_add_test(tst_metadata_models
     metadata/tst_metadata_models.cpp
 )
 
-# cmake/Mpv.cmake against made-up libmpv installs: a pkg-config answer with
-# no library in it (Homebrew's mpv.pc, whose private requirements are
-# keg-only) must still link libmpv or stop the configure.
+# cmake/Mpv.cmake against made-up libmpv installs: an mpv.pc that names a
+# private requirement pkg-config cannot see (as Homebrew's names keg-only
+# formulas) must still bring libmpv and its include folder, or stop the
+# configure, and the next configure must use pkg-config once it can.
 if(PKG_CONFIG_EXECUTABLE)
     add_test(NAME cmake_mpv_probe
         COMMAND ${CMAKE_COMMAND}
