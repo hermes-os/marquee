@@ -226,7 +226,7 @@ test that cannot fail would go unnoticed.
 Found: retired plan listed the reverted-source red runs as owed; re-checked that
 the tests exist at 81c8fa8.
 
-## Hardware decoding, audio routing and HUD pacing are not recorded
+## Theater-host proof covers only everyday use
 Where: `tests/playback/tst_playback.cpp` (its render cases skip without an
 OpenGL scene graph; nine at ab91a38), `src/ui/FocusRing.cpp` (OpenGL branch), `src/playback/MpvVideoItem.cpp`,
 `tests/browse/tst_library_browse.cpp` (lean-back boundary cases skip as an
@@ -238,8 +238,11 @@ HEVC decode, which decoder libmpv picks (the app never logs it, so hardware
 decoding cannot be confirmed from its output), PipeWire routing, repeated
 fullscreen, whether HUD animation is paced by the film's frame rate
 (`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME`), the focus-ring blend on the GPU,
-and a two-minute SDR playback with the HUD cycling for a picture-brightness
-shift. `docs/RUNTIME_SMOKE_TEST.md` is the checklist for a recorded run.
+a two-minute SDR playback with the HUD cycling for a picture-brightness
+shift, the empty, loading and failure states on a display, and a
+physical-remote pass naming its input path, so whether the theater remote
+needs more than keyboard and media-key events is not known.
+`docs/RUNTIME_SMOKE_TEST.md` is the checklist for a recorded run.
 Found: `ctest` skip counts and source read at 81c8fa8; the owner's account of
 daily use, 2026-12-22.
 

@@ -6,6 +6,9 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- The design no longer plans a Raspberry Pi appliance, Nostalgia TV channels or
+  a storage-source registry: a library on another machine is reached through
+  `marquee-server` (ADR-002 in `docs/ARCHITECTURE_V3.md`).
 - A media server's title on a drive that the server cannot read stays listed,
   and Home names the server. Play says at once that the drive is offline, and
   so does Next Episode when it comes to such a title; Play Something picks
