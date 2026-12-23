@@ -453,6 +453,18 @@ The Linux rewrite should retain the strongest parts of the existing Marquee desi
    - Motion uses named `Theme` tokens and honors `SettingsStore.reduceMotion`.
    - Reduce Motion changes interpolation, never the focus-derived final target.
 
+9. **Play Something is movie-only**
+   - `play_something::pick` takes movies only; a TV episode is never selected
+     by the capsule, the sidebar control, the Home row, or any random-play path.
+
+10. **Profiles own what they see**
+    - The active profile's policy (`content_policy`) is applied in C++ to the
+      projection every surface reads (browsing, search, details, Play
+      Something, autoplay) and to direct playback; hiding a title in QML is not
+      enough.
+    - A title with no certification and no known genre classifies as Adult, so
+      unclassified content never reaches a Kids profile.
+
 ---
 
 ### 3. What changes from the macOS build
@@ -1733,6 +1745,20 @@ At scan time:
 3. Preserve its catalog records.
 4. Do not treat every item as deleted.
 5. Resume normal diffing once the root returns.
+
+While a root is unavailable:
+
+- Its catalog rows, artwork and watch state are kept and return with the next
+  scan that reads the root.
+- Its titles are on no surface (Home, the hero, Movies, TV Shows, Search, Play
+  Something). A path on a missing mount can block the GUI thread for the
+  mount's whole device timeout, so the GUI thread never stats, opens or lists
+  a root path; it reads the availability the catalog worker cached.
+- Home keeps a notice naming the missing folder for as long as it is missing,
+  and an empty Home says where to add folders.
+- A root that drops during playback ends in a controlled playback error. It
+  must not silently advance through missing files or rewrite the catalog as if
+  the media had been removed.
 
 User-facing error:
 
@@ -3620,7 +3646,7 @@ QML tests:
 - identical focus-following viewport targets on Home and non-home browse
   surfaces, with animated intermediate offsets disabled by Reduce Motion
 - Play Something never selects an episode, and Kids projections never expose
-  an unapproved media item
+  a title above their maturity or one with no classification
 
 #### Test CMake file
 

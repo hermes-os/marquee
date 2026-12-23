@@ -2,6 +2,7 @@
 #include <QFile>
 #include <QFileDevice>
 #include <QFileInfo>
+#include <QHash>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QSqlQuery>
@@ -17,6 +18,7 @@
 #include "app/AppPaths.hpp"
 #include "app/ApplicationController.hpp"
 #include "catalog/CatalogDatabase.hpp"
+#include "catalog/CatalogStore.hpp"
 #include "catalog/LibraryScanner.hpp"
 #include "profiles/ProfileStore.hpp"
 #include "support/FileSystemFeatures.hpp"
@@ -256,6 +258,77 @@ bool execute(CatalogDatabase &catalog, const QString &sql)
         return {};
     }
     return {query.value(0), query.value(1), query.value(2)};
+}
+
+/// Writes `tests/catalog/fixtures/catalog-v9.sql`, a schema 9 catalog that
+/// main's own code made and filled, to `path`.
+[[nodiscard]] bool seedVersionNineCatalog(const QString &path)
+{
+    QFile fixture(QStringLiteral(MARQUEE_CATALOG_FIXTURES "/catalog-v9.sql"));
+    if (!fixture.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    CatalogDatabase catalog(path);
+    for (const QString &statement :
+         QString::fromUtf8(fixture.readAll()).split(QStringLiteral("\n\n"))) {
+        const QString sql = statement.trimmed();
+        if (sql.isEmpty() || sql.startsWith(QLatin1String("--"))) {
+            continue;
+        }
+        if (!execute(catalog, sql)) {
+            qWarning() << "fixture statement failed:" << sql;
+            return false;
+        }
+    }
+    return schemaVersionOf(catalog) == 9;
+}
+
+/// Every row of `table`, in a fixed order, as text: `columns` only, so a
+/// table that later gained columns still compares with its old rows.
+[[nodiscard]] QStringList rowsOf(CatalogDatabase &catalog, const QString &table,
+                                 const QStringList &columns)
+{
+    QSqlQuery query(catalog.connection());
+    const QString list = columns.join(QStringLiteral(", "));
+    if (!query.exec(QStringLiteral("SELECT %1 FROM %2 ORDER BY %1").arg(list, table))) {
+        return {QStringLiteral("query failed: ") + table};
+    }
+    QStringList rows;
+    while (query.next()) {
+        QStringList values;
+        for (int column = 0; column < columns.size(); ++column) {
+            const QVariant value = query.value(column);
+            values.push_back(value.isNull() ? QStringLiteral("NULL") : value.toString());
+        }
+        rows.push_back(values.join(QLatin1Char('|')));
+    }
+    return rows;
+}
+
+[[nodiscard]] QStringList columnsOf(CatalogDatabase &catalog, const QString &table)
+{
+    QSqlQuery query(catalog.connection());
+    if (!query.exec(QStringLiteral("SELECT name FROM pragma_table_info('%1') ORDER BY cid")
+                        .arg(table))) {
+        return {};
+    }
+    QStringList columns;
+    while (query.next()) {
+        columns.push_back(query.value(0).toString());
+    }
+    return columns;
+}
+
+/// Every row of every table of a schema 9 catalog, by table, in schema 9's
+/// columns.
+[[nodiscard]] QHash<QString, QStringList> versionNineRows(
+    CatalogDatabase &catalog, const QHash<QString, QStringList> &columns)
+{
+    QHash<QString, QStringList> rows;
+    for (auto table = columns.constBegin(); table != columns.constEnd(); ++table) {
+        rows.insert(table.key(), rowsOf(catalog, table.key(), table.value()));
+    }
+    return rows;
 }
 }
 
@@ -1148,6 +1221,225 @@ private slots:
             QCOMPARE(progressOf(catalog, profile, "item-1"),
                      (QVariantList{600000, 7200000, 0}));
         }
+    }
+
+    // The file a user of the previous release has: schema 9 as main's own
+    // code made and filled it. Migrations 10 and 11 add columns and a table
+    // and change one value, the cursor; every other value of every row stays.
+    void upgradingAVersionNineCatalogKeepsEveryRow()
+    {
+        QTemporaryDir dataDirectory;
+        const QString path = QDir(dataDirectory.path()).filePath("catalog.sqlite");
+        QVERIFY(seedVersionNineCatalog(path));
+
+        QHash<QString, QStringList> columns;
+        QHash<QString, QStringList> before;
+        {
+            CatalogDatabase seeded(path);
+            for (const QString &table : tableNames(seeded)) {
+                columns.insert(table, columnsOf(seeded, table));
+            }
+            before = versionNineRows(seeded, columns);
+        }
+        QCOMPARE(columns.keys().size(), 9);
+        QCOMPARE(before.value("library_roots").size(), 4);
+        QCOMPARE(before.value("media_items").size(), 19);
+        QCOMPARE(before.value("watch_progress").size(), 18);
+        QCOMPARE(before.value("remote_titles").size(), 6);
+        QCOMPARE(before.value("remote_sync").size(), 1);
+        QCOMPARE(before.value("title_metadata").size(), 1);
+        QCOMPARE(before.value("title_cast").size(), 1);
+        QCOMPARE(before.value("title_keyword").size(), 1);
+        QCOMPARE(before.value("episode_metadata").size(), 1);
+
+        CatalogDatabase catalog(path);
+        catalog.migrate({QStringLiteral("main"), QStringLiteral("kids")});
+
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
+        QHash<QString, QStringList> after = versionNineRows(catalog, columns);
+        // Migration 10 forgets the cursor, so the next sync fetches the
+        // whole catalog; the rest of the server's row stays.
+        QStringList keptColumns = columns.value("remote_sync");
+        keptColumns.removeAll(QStringLiteral("catalog_cursor"));
+        QCOMPARE(rowsOf(catalog, "remote_sync", keptColumns),
+                 QStringList{"den-server|2026-12-23T09:06:06.693Z"});
+        QCOMPARE(rowsOf(catalog, "remote_sync", {"catalog_cursor", "library_available",
+                                                  "token_fingerprint"}),
+                 QStringList{"NULL|1|NULL"});
+        QCOMPARE(before.value("remote_sync"),
+                 QStringList{"den-server|1f2e3d.42|2026-12-23T09:06:06.693Z"});
+        before.remove("remote_sync");
+        after.remove("remote_sync");
+        for (auto table = before.constBegin(); table != before.constEnd(); ++table) {
+            QCOMPARE(after.value(table.key()), table.value());
+        }
+        QCOMPARE(rowsOf(catalog, "remote_titles", {"available", "story_missed"}),
+                 QStringList(6, QStringLiteral("1|0")));
+        QCOMPARE(rowCount(catalog, "watch_history_cleared"), 0);
+
+        // Opening it again changes nothing.
+        CatalogDatabase reopened(path);
+        reopened.migrate({QStringLiteral("main"), QStringLiteral("kids")});
+        QCOMPARE(schemaVersionOf(reopened), kCurrentSchemaVersion);
+        QCOMPARE(rowsOf(reopened, "watch_progress", columns.value("watch_progress")),
+                 before.value("watch_progress"));
+    }
+
+    // On the upgraded file, a clear zeroes the profile's rows at a later time
+    // and nobody else's; progress made after it, here or on a device that
+    // syncs through a server, stays, and progress from before it that comes
+    // late is stored as the clear.
+    void aClearOnAnUpgradedCatalogKeepsTheProgressMadeAfterIt()
+    {
+        QTemporaryDir dataDirectory;
+        const QString path = QDir(dataDirectory.path()).filePath("catalog.sqlite");
+        QVERIFY(seedVersionNineCatalog(path));
+        const QString arrival = "e379a5970ab5354a44987bee032877d011c19b008e18a85a2b9fb4982aa8b182";
+        const QString heat = "ac733fc051199d5271025b9cf8a1626b3a19a2d155417b3327cfc440eb104744";
+        const QString serverMovie = "r:den-server:m-1";
+        const QStringList progressColumns{"profile_id", "media_id", "position_ms",
+                                          "duration_ms", "completed", "updated_at"};
+        QStringList kidsBefore;
+        QHash<QString, QString> mainTimesBefore;
+        {
+            CatalogDatabase catalog(path);
+            catalog.migrate({QStringLiteral("main"), QStringLiteral("kids")});
+            for (const QString &row : rowsOf(catalog, "watch_progress", progressColumns)) {
+                const QStringList values = row.split(QLatin1Char('|'));
+                if (values.at(0) == QLatin1String("kids")) {
+                    kidsBefore.push_back(row);
+                } else {
+                    mainTimesBefore.insert(values.at(1), values.at(5));
+                }
+            }
+        }
+        QCOMPARE(kidsBefore.size(), 7);
+        QCOMPARE(mainTimesBefore.size(), 11);
+        QVERIFY(mainTimesBefore.contains(arrival) && mainTimesBefore.contains(serverMovie));
+
+        CatalogStore store(path);
+        store.clearWatchHistory(QStringLiteral("main"),
+                                {{QStringLiteral("den-server"), QByteArray("token-a")}});
+        QDateTime clearedAt;
+        {
+            CatalogDatabase catalog(path);
+            // One record per root, the offline one and the server included.
+            QCOMPARE(rowsOf(catalog, "watch_history_cleared", {"profile_id", "library_root_id"})
+                         .size(),
+                     4);
+            QSqlQuery query(catalog.connection());
+            QVERIFY(query.exec("SELECT DISTINCT cleared_at FROM watch_history_cleared"));
+            QVERIFY(query.next());
+            clearedAt = QDateTime::fromString(query.value(0).toString(), Qt::ISODateWithMs);
+            QVERIFY(!query.next());
+            QVERIFY(clearedAt.isValid());
+            QCOMPARE(rowsOf(catalog, "remote_sync", {"catalog_cursor"}), QStringList{"NULL"});
+            QCOMPARE(rowsOf(catalog, "watch_progress", progressColumns).size(), 18);
+            for (const QString &row : rowsOf(catalog, "watch_progress", progressColumns)) {
+                const QStringList values = row.split(QLatin1Char('|'));
+                if (values.at(0) == QLatin1String("kids")) {
+                    QVERIFY2(kidsBefore.contains(row), qPrintable(row));
+                    continue;
+                }
+                QCOMPARE(values.at(2), QStringLiteral("0"));
+                QCOMPARE(values.at(4), QStringLiteral("0"));
+                QVERIFY2(values.at(5) > mainTimesBefore.value(values.at(1)), qPrintable(row));
+            }
+        }
+
+        // Played here after the clear.
+        store.recordWatchProgress(QStringLiteral("main"), arrival, 900000, 6960000, false);
+        // A device that was offline sends what it had from before the clear.
+        const QDateTime before = clearedAt.addSecs(-3600);
+        QVERIFY(!store.mergeWatchProgress(QStringLiteral("main"),
+                                          {.mediaId = arrival,
+                                           .positionMs = 1234000,
+                                           .durationMs = 6960000,
+                                           .completed = false,
+                                           .updatedAt = before}));
+        // ... also for a title this profile had no row for here: it is
+        // stored as the clear, so the clear goes back to that device.
+        QVERIFY(store.mergeWatchProgress(QStringLiteral("main"),
+                                         {.mediaId = heat,
+                                          .positionMs = 2000000,
+                                          .durationMs = 6600000,
+                                          .completed = true,
+                                          .updatedAt = before}));
+        // The server's copy of its own title from before the clear.
+        QVERIFY(!store.mergeWatchProgress(QStringLiteral("main"),
+                                          {.mediaId = serverMovie,
+                                           .positionMs = 1200000,
+                                           .durationMs = 5400000,
+                                           .completed = false,
+                                           .updatedAt = before}));
+        // Another device plays a title after the clear.
+        QVERIFY(store.mergeWatchProgress(QStringLiteral("main"),
+                                         {.mediaId = serverMovie,
+                                          .positionMs = 1500000,
+                                          .durationMs = 5400000,
+                                          .completed = false,
+                                          .updatedAt = clearedAt.addSecs(60)}));
+
+        CatalogDatabase catalog(path);
+        QCOMPARE(progressOf(catalog, "main", arrival), (QVariantList{900000, 6960000, 0}));
+        QCOMPARE(progressOf(catalog, "main", heat), (QVariantList{0, 6600000, 0}));
+        QCOMPARE(progressOf(catalog, "main", serverMovie), (QVariantList{1500000, 5400000, 0}));
+        for (const QString &row : rowsOf(catalog, "watch_progress", progressColumns)) {
+            if (row.startsWith(QLatin1String("kids|"))) {
+                QVERIFY2(kidsBefore.contains(row), qPrintable(row));
+            }
+        }
+    }
+
+    // The app itself opens the schema 9 file next to the profiles it was
+    // made with: the profiles, roots, titles and progress are all there.
+    void startupUpgradesAVersionNineCatalogAndKeepsTheProfiles()
+    {
+        QTemporaryDir runtimeRoot;
+        AppPaths::setRuntimeRoot(runtimeRoot.path());
+        const auto restorePaths = qScopeGuard([] { AppPaths::clearRuntimeRoot(); });
+        AppPaths::ensureDirectories();
+        QVERIFY(seedVersionNineCatalog(AppPaths::catalogFile()));
+        {
+            QFile file(AppPaths::profilesFile());
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(R"({"profiles": [
+                {"id": "main", "name": "Alex", "maturityLevel": 3,
+                 "avatar": {"icon": "person.fill", "colorHex": "3478F6"}},
+                {"id": "kids", "name": "Kids", "maturityLevel": 0,
+                 "avatar": {"icon": "star.fill", "colorHex": "F6A434"}}],
+                "lastSelectedProfileID": "main"})");
+        }
+        QHash<QString, QStringList> columns;
+        QHash<QString, QStringList> before;
+        {
+            CatalogDatabase seeded(AppPaths::catalogFile());
+            for (const QString &table : tableNames(seeded)) {
+                columns.insert(table, columnsOf(seeded, table));
+            }
+            before = versionNineRows(seeded, columns);
+        }
+
+        {
+            ApplicationController controller;
+            QVERIFY2(!controller.hasError(), qPrintable(controller.errorMessage()));
+            QStringList ids;
+            for (const Profile &profile : controller.profiles()->profiles()) {
+                ids.push_back(profile.id);
+            }
+            QCOMPARE(ids, (QStringList{"main", "kids"}));
+        }
+
+        CatalogDatabase catalog(AppPaths::catalogFile());
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
+        for (const QString &table : {QStringLiteral("library_roots"), QStringLiteral("media_items"),
+                                     QStringLiteral("watch_progress"),
+                                     QStringLiteral("remote_titles"),
+                                     QStringLiteral("title_metadata")}) {
+            QCOMPARE(rowsOf(catalog, table, columns.value(table)), before.value(table));
+        }
+        const ProfileStore profiles(AppPaths::profilesFile());
+        QCOMPARE(profiles.profiles().size(), 2);
     }
 };
 

@@ -226,7 +226,7 @@ test that cannot fail would go unnoticed.
 Found: retired plan listed the reverted-source red runs as owed; re-checked that
 the tests exist at 81c8fa8.
 
-## Hardware decoding, audio routing and HUD pacing are not recorded
+## Theater-host proof covers only everyday use
 Where: `tests/playback/tst_playback.cpp` (its render cases skip without an
 OpenGL scene graph; nine at ab91a38), `src/ui/FocusRing.cpp` (OpenGL branch), `src/playback/MpvVideoItem.cpp`,
 `tests/browse/tst_library_browse.cpp` (lean-back boundary cases skip as an
@@ -238,8 +238,11 @@ HEVC decode, which decoder libmpv picks (the app never logs it, so hardware
 decoding cannot be confirmed from its output), PipeWire routing, repeated
 fullscreen, whether HUD animation is paced by the film's frame rate
 (`MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME`), the focus-ring blend on the GPU,
-and a two-minute SDR playback with the HUD cycling for a picture-brightness
-shift. `docs/RUNTIME_SMOKE_TEST.md` is the checklist for a recorded run.
+a two-minute SDR playback with the HUD cycling for a picture-brightness
+shift, the empty, loading and failure states on a display, and a
+physical-remote pass naming its input path, so whether the theater remote
+needs more than keyboard and media-key events is not known.
+`docs/RUNTIME_SMOKE_TEST.md` is the checklist for a recorded run.
 Found: `ctest` skip counts and source read at 81c8fa8; the owner's account of
 daily use, 2026-12-22.
 
@@ -478,6 +481,24 @@ Found: reading the install rules; not seen on a Mac. (The plugins this entry als
 Where: `src/remote/`, `tests/remote/MockMediaApi.hpp`.
 What happens: the client's tests run against an in-process server that speaks Marquee's and Tape Machine's spellings of `/api/v1` as read from `tape-machined`'s routes and `tape-machine-api` at 583ba88, and against `marquee-server`'s contract (`docs/MEDIA_API_V1.md`). The first review ran it against a running `marquee-server` and `tape-machined` (583ba88, scripted worker): pairing, catalog, artwork, subtitles, watch state and a movie request. The show flow (show, season, `kind=tv` search, request, ingest) was run against the same `tape-machined` with its scripted worker. Nothing was run over Tailscale or a tunnel with real latency; a dead tunnel, a cut or stalled transfer and a sign-in page were simulated on loopback. The desktop always direct-plays `/api/v1/stream/{id}` (libmpv plays any container), so the HLS route is not used by it.
 Found: the media-server client work.
+
+## The Roku channel plays a title on a server's offline drive, and the Android TV client was not checked
+Where: `marquee-roku` `components/lib/Remote.brs` (`rmCatalog`, `rmWatchIn`, `rmMergeWatch`) at 7083fe0; `marquee-android-tv`.
+What happens: the channel parses `available` and `library_available` without trouble, but reads them only to mark the whole server "partial" ("Part of <server> is offline", `components/scene/Scene.brs`). Each title keeps its stream path, so a title with `available: false`, or every title of a Tape Machine with `library_available: false`, is listed as playable and fails in the player on the stream's 503. A cleared watch history reaches it: it takes the newer entry at position 0, not watched, as no progress. It keeps times in whole seconds and a tie keeps its own record, so a record of the TV's made in the same second as the clear outlives the clear there. The Android TV client was not on the host that checked this, so nothing is known of how it reads either field or a cleared entry.
+Suggested fix: in the channel, keep `available` and `library_available` on each entry and refuse Play on such a title with a notice, as the desktop does; read the Android TV client against `docs/MEDIA_API_V1.md`.
+Found: the review that brought the offline-drive and history-clear work to main.
+
+## A Tape Machine drive that goes away after the last sync fails in the player without the offline-drive notice
+Where: `ApplicationController::playRemote` (`src/app/ApplicationController.cpp`); Tape Machine's `subtitle_list` and `stream` routes.
+What happens: the desktop closes the player with "is on a drive … cannot read right now" when the subtitle list answers `503 source_unavailable`, which is what `marquee-server` answers for a title of an offline root. Tape Machine answers the subtitle list from its catalog (200) and the stream with `503 library_unavailable`, which libmpv reads as a failed open, so the player shows its generic failure. The next sync reads `library_available: false` and Play then refuses its titles with the notice.
+Suggested fix: when a remote title's stream fails to open, sync that server before reporting, and show the offline-drive notice if the title or its library reads as unavailable then; or read `503 library_unavailable` from a light request (the title's subtitle file or `/api/v1/library/health`) as `source_unavailable` is read.
+Found: reading Tape Machine's routes at 583ba88 during the same review.
+
+## Progress from a device whose clock runs behind can be taken for progress from before a clear
+Where: `CatalogStore::mergeWatchProgress` (`src/catalog/CatalogStore.cpp`), `MediaServer::mergeWatchState` (`src/server/MediaServer.cpp`), `progressEntry` (`web/js/library.js`).
+What happens: every writer stamps `updated_at` with its own clock, and the server only pulls a time in the future back to now. After a clear, progress stamped at or before the clear's time is stored as the clear, so a phone or TV whose clock is minutes behind the desktop's, played in those minutes after the clear, loses that progress on the next sync. The same skew already decides any two writes that are close in time.
+Suggested fix: have the server stamp what it stores with its own receive time when the writer's time is behind it by more than a small margin, or send the writer's clock with each batch so the server can correct it.
+Found: the same review, testing that a clear keeps the progress made after it.
 
 ## A watch-state pull with `since` misses progress a device sends late
 Where: `MediaServer::watchState` (`src/server/MediaServer.cpp`), `docs/MEDIA_API_V1.md`.

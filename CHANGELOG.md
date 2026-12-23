@@ -17,14 +17,20 @@ intermediate version bump.
   captive portal or a proxy that answered with a redirect to another host got
   the token, which works as the device's pairing. Such a stream now fails to
   open, and such a subtitle is left out.
+- The design no longer plans a Raspberry Pi appliance, Nostalgia TV channels or
+  a storage-source registry: a library on another machine is reached through
+  `marquee-server` (ADR-002 in `docs/ARCHITECTURE_V3.md`).
 - A media server's title on a drive that the server cannot read stays listed,
   and Home names the server. Play says at once that the drive is offline, and
   so does Next Episode when it comes to such a title; Play Something picks
   another title. A Tape Machine that cannot read its library is treated the
-  same way for all its titles. When a drive goes away between syncs, the
-  player closes with the same notice. The titles play again once the server
+  same way for all its titles. When a `marquee-server` drive goes away between
+  syncs, the player closes with the same notice; a Tape Machine's title fails
+  in the player until the next sync marks it. The titles play again once the server
   reads the drive. The first sync after this update fetches each server's
-  catalog whole, so titles that went offline before it are marked too.
+  catalog whole, so titles that went offline before it are marked too. A
+  heading of Home's notice that does not fit its width takes a second line
+  instead of being cut short.
 - Clearing watch history clears it on paired media servers too, and through
   them on the phones, tablets and TVs that use them; a server that is switched
   off or away gets the clear when it next syncs. Settings says so while a
