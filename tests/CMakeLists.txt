@@ -86,6 +86,9 @@ marquee_add_test(tst_settings_store
 marquee_add_test(tst_catalog_bootstrap
     catalog/tst_catalog_bootstrap.cpp
 )
+target_compile_definitions(tst_catalog_bootstrap PRIVATE
+    MARQUEE_CATALOG_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/catalog/fixtures"
+)
 
 marquee_add_test(tst_library_scanner
     catalog/tst_library_scanner.cpp
