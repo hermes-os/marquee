@@ -99,6 +99,13 @@ class ApplicationController final : public QObject
     /// named here.
     Q_PROPERTY(QStringList serversWithOfflineDrives READ serversWithOfflineDrives
                    NOTIFY serversWithOfflineDrivesChanged)
+    /// The enabled media servers with titles this profile sees that answer
+    /// but whose titles Play refuses until something is put right: one that
+    /// refused this device, has no token, or answered with an error or not
+    /// as a media server. One line each: the name, then what Settings says
+    /// of it.
+    Q_PROPERTY(QStringList serversNeedingAttention READ serversNeedingAttention
+                   NOTIFY serversNeedingAttentionChanged)
     /// PlayerView.swift:64 resolves the startup overlay's backdrop as the
     /// playing title's display backdrop first, then its display poster. This
     /// is that source: the show backdrop, season poster chain, or title
@@ -160,6 +167,7 @@ public:
     [[nodiscard]] bool scanning() const;
     [[nodiscard]] QStringList unavailableLibraryRoots() const;
     [[nodiscard]] QStringList serversWithOfflineDrives() const;
+    [[nodiscard]] QStringList serversNeedingAttention() const;
 
     [[nodiscard]] QUrl playerArtworkUrl() const;
 
@@ -264,6 +272,7 @@ signals:
     void scanningChanged();
     void unavailableLibraryRootsChanged();
     void serversWithOfflineDrivesChanged();
+    void serversNeedingAttentionChanged();
     void playerArtworkUrlChanged();
     void errorChanged();
     void activeProfileChanged();
@@ -351,8 +360,9 @@ private:
     /// Says `title` is on a drive `serverName` cannot read now.
     void raiseDriveUnavailable(const QString &title, const QString &serverName);
     /// Names the servers of `m_serversWithOfflineTitles` that Play is let
-    /// through to (`RemoteServers::reachable`).
-    void updateServersWithOfflineDrives();
+    /// through to (`RemoteServers::reachable`), and those of
+    /// `m_serversWithTitles` that answer but are refused.
+    void updateServerNotices();
     /// Whether `item` can be opened now: a readable file, or a title of a
     /// media server that Play is let through to (`RemoteServers::reachable`),
     /// on a drive it can read.
@@ -401,11 +411,12 @@ private:
     // is stat'd, opened or handed to Qt Quick on the GUI thread.
     QSet<QString> m_unavailableRootIds;
     QStringList m_unavailableRootPaths;
-    // The servers whose titles in the last published projection include one
-    // they cannot read, and the names of those Play is let through to, for
-    // Home.
+    // The servers with titles in the last published projection, those whose
+    // titles include one they cannot read, and Home's lines for them.
+    QSet<QString> m_serversWithTitles;
     QSet<QString> m_serversWithOfflineTitles;
     QStringList m_serversWithOfflineDrives;
+    QStringList m_serversNeedingAttention;
     // The choice whose fade-out is running, and a serial so a completion
     // scheduled for an earlier choice cannot end a later one
     // (AppState.swift:272 and :294-305).

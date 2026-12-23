@@ -30,7 +30,8 @@ class RemoteServers final : public QAbstractListModel
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
     /// A request started from the screen is in flight.
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
-    /// The enabled servers the last sync could not reach, by name. Their
+    /// The enabled servers the last sync could not reach, by name, but for
+    /// one that needs pairing (`pairingNeeded`) whatever answers. Their
     /// titles stay in the library with the progress made on them.
     Q_PROPERTY(QStringList unreachableNames READ unreachableNames NOTIFY statusChanged)
     /// Some server is paired and, as far as this session has heard, still
@@ -78,6 +79,10 @@ public:
     [[nodiscard]] bool busy() const { return m_busy > 0; }
     [[nodiscard]] QStringList unreachableNames() const;
     [[nodiscard]] bool anyPaired() const;
+    /// What `serverId` needs before its titles play, for a person: it has
+    /// no token, or refused this device's. Empty when neither holds. Asked
+    /// before its status, which a check that gets no answer replaces.
+    [[nodiscard]] QString pairingNeeded(const QString &serverId) const;
     /// The token of every paired server by id, switched on or not: the
     /// servers a clear of watch history reaches.
     [[nodiscard]] QHash<QString, QByteArray> tokens() const;

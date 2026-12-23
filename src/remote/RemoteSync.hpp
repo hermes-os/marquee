@@ -112,8 +112,10 @@ signals:
     /// projection should be read again.
     void catalogChanged(QString serverId);
     /// A sync ended. `result` holds `reachable` (bool), `status` (the HTTP
-    /// status of the failing request, 0 for no answer), `message`, and the
-    /// capabilities: `kind`, `name`, `cloudLibrary`, `restricted`.
+    /// status of the failing request, 0 for no answer), `message`,
+    /// `notAMediaServer` (bool: something answered, but not as a media
+    /// server, so `reachable` is false without the network being at fault),
+    /// and the capabilities: `kind`, `name`, `cloudLibrary`, `restricted`.
     void syncFinished(QString serverId, QVariantMap result);
 
 private:

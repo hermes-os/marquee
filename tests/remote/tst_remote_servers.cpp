@@ -237,6 +237,33 @@ private slots:
         QVERIFY(fileBytes(tokensFile()).contains(second));
     }
 
+    // A sign-in page, say, at the address: a sync reads it as a test does,
+    // as an error with what is wrong, not as a server that is away.
+    void aSyncReadsAnAnswerThatIsNotAMediaServerAsATestDoes()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        const QString id = m_servers->addServer(api.baseUrl());
+        m_servers->setToken(id, QString::fromUtf8(api.token));
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+
+        m_servers->applySyncResult(
+            id, {{QStringLiteral("reachable"), false},
+                 {QStringLiteral("status"), 0},
+                 {QStringLiteral("notAMediaServer"), true},
+                 {QStringLiteral("message"), QStringLiteral("The address answers, but not as a media server.")}});
+        QCOMPARE(status(id), QStringLiteral("error"));
+        QCOMPARE(m_servers->state(id).statusText, QStringLiteral("The address answers, but not as a media server."));
+        QVERIFY(!m_servers->reachable(id));
+        QVERIFY(m_servers->unreachableNames().isEmpty());
+
+        // No answer at all is the server being away.
+        m_servers->applySyncResult(id, {{QStringLiteral("reachable"), false},
+                                        {QStringLiteral("status"), 0}});
+        QCOMPARE(status(id), QStringLiteral("unreachable"));
+        QCOMPARE(m_servers->unreachableNames(), QStringList{QStringLiteral("127.0.0.1")});
+    }
+
     // A server that answered 401 is not counted as paired, whatever it shows
     // after (unreachable, a redirect, switched off), until it accepts this
     // device again or is given a new token.

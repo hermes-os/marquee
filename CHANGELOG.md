@@ -6,6 +6,12 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- Home names a media server that answers but cannot be used, one that refuses
+  this device or answers with an error, a redirect or a page that is not a
+  media server, with what Settings says of it. Play's refusal says to pair it
+  again or to see it in Settings, where it said the server could not be
+  reached. A sync now reads a sign-in page at the server's address as an
+  error, as a test does, not as the server being away.
 - The player no longer follows a redirect on a media server's stream or
   subtitles. It sent the server's token along, so a tunnel's sign-in page, a
   captive portal or a proxy that answered with a redirect to another host got

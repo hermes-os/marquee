@@ -323,6 +323,146 @@ private slots:
         QCOMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
     }
 
+    // A server that answers with a redirect or a sign-in page (a tunnel's,
+    // say), or refuses this device's token, is named on Home with what
+    // Settings says of it, and Play says what to put right instead of
+    // calling it away.
+    void aServerThatAnswersWrongIsNamedOnHomeAndPlaySaysWhy_data()
+    {
+        QTest::addColumn<QString>("answer");
+        QTest::newRow("redirect") << QStringLiteral("redirect");
+        QTest::newRow("sign-in page") << QStringLiteral("page");
+        QTest::newRow("401") << QStringLiteral("401");
+    }
+
+    void aServerThatAnswersWrongIsNamedOnHomeAndPlaySaysWhy()
+    {
+        QFETCH(QString, answer);
+        const bool refuses = answer == QLatin1String("401");
+        MockMediaApi api;
+        QVERIFY(api.start());
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998)};
+        Shell shell;
+        QVERIFY(start(shell, api));
+        QTRY_VERIFY_WITH_TIMEOUT(shell.hasTitle(idOf(QStringLiteral("m-1"))), 20'000);
+        QTRY_COMPARE(shell.controller->servers()->state(kServerId).status, QStringLiteral("online"));
+
+        const QByteArray token = api.token;
+        if (refuses) {
+            api.token = QByteArrayLiteral("mq_a_token_this_device_lacks_7d2e");
+        } else if (answer == QLatin1String("redirect")) {
+            api.intercept = [](const server::HttpRequest &) -> std::optional<server::HttpResponse> {
+                server::HttpResponse response = server::HttpResponse::bytes(302, QByteArray(), "text/html");
+                response.setHeader("Location", "https://sign-in.example.com/login");
+                return response;
+            };
+        } else {
+            api.intercept = [](const server::HttpRequest &) -> std::optional<server::HttpResponse> {
+                return server::HttpResponse::bytes(
+                    200, "<!doctype html><title>Sign in</title><p>Sign in to continue.</p>", "text/html");
+            };
+        }
+        shell.controller->syncMediaServers();
+        const QString expectedStatus = refuses ? QStringLiteral("unpaired") : QStringLiteral("error");
+        QTRY_COMPARE_WITH_TIMEOUT(shell.controller->servers()->state(kServerId).status, expectedStatus, 20'000);
+        const QString settingsSays = shell.controller->servers()->state(kServerId).statusText;
+        QVERIFY2(settingsSays.contains(refuses                             ? QStringLiteral("Pair it again")
+                                       : answer == QLatin1String("redirect") ? QStringLiteral("redirects elsewhere")
+                                                                            : QStringLiteral("not as a media server")),
+                 qPrintable(settingsSays));
+        QVERIFY(shell.hasTitle(idOf(QStringLiteral("m-1"))));
+        QVERIFY(shell.controller->servers()->unreachableNames().isEmpty());
+        QTRY_VERIFY(shell.find("homeLibraryNotice") != nullptr
+                    && shell.find("homeLibraryNotice")->isVisible());
+        const QString notice = shell.find("homeLibraryNotice")->property("text").toString();
+        QVERIFY2(notice.startsWith(QStringLiteral("A media server needs attention\nDen: ") + settingsSays),
+                 qPrintable(notice));
+        QVERIFY(!notice.contains(QStringLiteral("unreachable")));
+        snapshot(shell, qPrintable(QStringLiteral("home-server-answers-") + answer));
+
+        QElapsedTimer clock;
+        clock.start();
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QVERIFY(clock.elapsed() < 100);
+        QVERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+        if (refuses) {
+            QCOMPARE(shell.controller->errorTitle(), QStringLiteral("Media server not paired"));
+            QCOMPARE(shell.controller->errorMessage(),
+                     QStringLiteral("Den no longer accepts this device. Pair it again in Settings, under "
+                                    "Media Servers, and Harbor Lights plays from where you left it."));
+        } else {
+            QCOMPARE(shell.controller->errorTitle(), QStringLiteral("Media server error"));
+            QCOMPARE(shell.controller->errorMessage(),
+                     QStringLiteral("Den: ") + settingsSays
+                         + QStringLiteral(" See it in Settings, under Media Servers. Harbor Lights plays "
+                                          "once it connects again, from where you left it."));
+        }
+
+        // Put right, the notice goes and the title plays.
+        shell.controller->dismissError();
+        if (refuses) {
+            api.token = token;
+            shell.controller->servers()->setToken(kServerId, QString::fromUtf8(token));
+        } else {
+            api.intercept = nullptr;
+            shell.controller->syncMediaServers();
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(shell.controller->servers()->state(kServerId).status,
+                                  QStringLiteral("online"), 20'000);
+        QVERIFY(shell.controller->serversNeedingAttention().isEmpty());
+        QTRY_VERIFY(!shell.find("homeLibraryNotice")->isVisible());
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QCOMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+    }
+
+    // A server that refused this device and then stops answering still
+    // needs pairing: Home and Play say so, not that it plays when it
+    // answers, which would only bring the refusal again.
+    void aRefusedServerThatGoesAwayStillNeedsPairing()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998)};
+        Shell shell;
+        QVERIFY(start(shell, api));
+        QTRY_VERIFY_WITH_TIMEOUT(shell.hasTitle(idOf(QStringLiteral("m-1"))), 20'000);
+        api.token = QByteArrayLiteral("mq_a_token_this_device_lacks_7d2e");
+        shell.controller->syncMediaServers();
+        QTRY_COMPARE_WITH_TIMEOUT(shell.controller->servers()->state(kServerId).status, QStringLiteral("unpaired"),
+                                  20'000);
+
+        api.stop();
+        shell.controller->syncMediaServers();
+        QTRY_COMPARE_WITH_TIMEOUT(shell.controller->servers()->state(kServerId).status,
+                                  QStringLiteral("unreachable"), 20'000);
+        QVERIFY(shell.controller->servers()->unreachableNames().isEmpty());
+        QCOMPARE(shell.controller->serversNeedingAttention(),
+                 QStringList{QStringLiteral("Den: The server no longer accepts this device. Pair it again.")});
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QCOMPARE(shell.controller->errorTitle(), QStringLiteral("Media server not paired"));
+        QVERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+    }
+
+    // A server added but never paired has no titles to wait on, so Home
+    // says nothing of it, whatever answers at its address.
+    void aServerNeverPairedIsNotNamedOnHome()
+    {
+        MockMediaApi api;
+        api.intercept = [](const server::HttpRequest &) -> std::optional<server::HttpResponse> {
+            return server::HttpResponse::bytes(200, "<!doctype html><title>Router</title>", "text/html");
+        };
+        QVERIFY(api.start());
+        Shell shell;
+        QVERIFY(start(shell, api, false));
+        // As Settings does when the server is added or tested.
+        shell.controller->servers()->testConnection(kServerId);
+        QTRY_COMPARE_WITH_TIMEOUT(shell.controller->servers()->state(kServerId).status, QStringLiteral("error"),
+                                  20'000);
+        QVERIFY(shell.controller->serversNeedingAttention().isEmpty());
+        QVERIFY(shell.find("homeLibraryNotice") != nullptr);
+        QVERIFY(!shell.find("homeLibraryNotice")->isVisible());
+    }
+
     // A title on a drive the server cannot read stays listed, is refused at
     // once without asking the server for its stream, is never Play
     // Something's pick and never the next episode, and plays once the server
@@ -814,6 +954,8 @@ private slots:
                                             "    roots: [\"/home/alex/Videos/Movies\"]\n"
                                             "    servers: [\"Attic\"]\n"
                                             "    drives: [\"Den\", \"Loft\", \"Porch\", \"Shed\"]\n"
+                                            "    attention: [\"Porch: The server no longer accepts this "
+                                            "device. Pair it again.\"]\n"
                                             "}\n"),
                           QUrl(QStringLiteral("qrc:/library-notice-probe.qml")));
         QVERIFY2(!component.isError(), qPrintable(component.errorString()));
@@ -833,12 +975,41 @@ private slots:
             QStringLiteral("Porch"),
             QStringLiteral("and 1 more"),
             QStringLiteral("The titles on those drives and your progress are kept, and play again once the "
-                           "servers can read them.")};
+                           "servers can read them."),
+            QStringLiteral("A media server needs attention"),
+            QStringLiteral("Porch: The server no longer accepts this device. Pair it again."),
+            QStringLiteral("Its titles and your progress are kept, and play again once it connects. "
+                           "See it in Settings, under Media Servers.")};
         QCOMPARE(notice->property("text").toString().split(QLatin1Char('\n')), expected);
+        // A folder's path keeps both ends; a server's line says what is
+        // wrong, so it wraps and keeps all of it.
+        QQuickItem *noticeItem = qobject_cast<QQuickItem *>(notice.get());
+        QVERIFY(noticeItem != nullptr);
+        const auto lineNamed = [&](const QString &text) -> QQuickItem * {
+            QList<QQuickItem *> pending = noticeItem->childItems();
+            while (!pending.isEmpty()) {
+                QQuickItem *item = pending.takeFirst();
+                if (item->objectName() == QLatin1String("libraryNoticePath")
+                    && item->property("text").toString() == text) {
+                    return item;
+                }
+                pending.append(item->childItems());
+            }
+            return nullptr;
+        };
+        QQuickItem *pathLine = lineNamed(QStringLiteral("/home/alex/Videos/Movies"));
+        QQuickItem *serverLine =
+            lineNamed(QStringLiteral("Porch: The server no longer accepts this device. Pair it again."));
+        QVERIFY(pathLine != nullptr && serverLine != nullptr);
+        QCOMPARE(pathLine->property("wrapMode").toInt(), 0);   // Text.NoWrap
+        QCOMPARE(pathLine->property("elide").toInt(), 2);      // Text.ElideMiddle
+        QCOMPARE(serverLine->property("wrapMode").toInt(), 4); // Text.Wrap
+        QCOMPARE(serverLine->property("elide").toInt(), 3);    // Text.ElideNone
 
         // One kind alone reads as it always has.
         notice->setProperty("roots", QStringList());
         notice->setProperty("drives", QStringList());
+        notice->setProperty("attention", QStringList());
         QCOMPARE(notice->property("text").toString(),
                  QStringLiteral("Media server unreachable\nAttic\nIts titles and your progress are kept, and "
                                 "play again when it answers. Check the server or the network in Settings."));

@@ -41,6 +41,11 @@ FocusScope {
     // drive's titles stay listed too, and the notice says why they do not
     // play.
     property var serversWithOfflineDrives: appController.serversWithOfflineDrives
+    // The media servers that answer but need something put right in
+    // Settings, each with what Settings says of it
+    // (`ApplicationController::serversNeedingAttention`). Their titles stay
+    // listed too.
+    property var serversNeedingAttention: appController.serversNeedingAttention
 
     // HomeDetailView.swift:191 and :385-386 count the projection itself rather
     // than any composed row.
@@ -68,7 +73,7 @@ FocusScope {
     // notice in its empty state instead.
     readonly property bool hasNotice: root.hasContent
         && (root.unavailableRoots.length > 0 || root.unreachableServers.length > 0
-            || root.serversWithOfflineDrives.length > 0)
+            || root.serversWithOfflineDrives.length > 0 || root.serversNeedingAttention.length > 0)
     readonly property real noticeBlock: root.hasNotice
         ? libraryNotice.height + Theme.scaled(12, 20, root.leanBack)
         : 0
@@ -170,6 +175,7 @@ FocusScope {
                 roots: root.unavailableRoots
                 servers: root.unreachableServers
                 drives: root.serversWithOfflineDrives
+                attention: root.serversNeedingAttention
                 leanBack: root.leanBack
             }
 
@@ -821,11 +827,12 @@ FocusScope {
             objectName: "libraryEmptyNotice"
             width: parent.width
             visible: root.unavailableRoots.length > 0 || root.unreachableServers.length > 0
-                || root.serversWithOfflineDrives.length > 0
+                || root.serversWithOfflineDrives.length > 0 || root.serversNeedingAttention.length > 0
             height: visible ? implicitHeight : 0
             roots: root.unavailableRoots
             servers: root.unreachableServers
             drives: root.serversWithOfflineDrives
+            attention: root.serversNeedingAttention
             leanBack: root.leanBack
         }
     }

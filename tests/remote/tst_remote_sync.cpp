@@ -629,6 +629,11 @@ private slots:
                  qPrintable(result.value(QStringLiteral("message")).toString()));
         QCOMPARE(result.value(QStringLiteral("status")).toInt(), 0);
         QVERIFY(!result.value(QStringLiteral("message")).toString().isEmpty());
+        // Something answered whole, but not as a media server: Settings says
+        // so, as a test does, not that the network is down.
+        const bool answeredWhole = fault == QLatin1String("html") || fault == QLatin1String("status")
+                           || fault == QLatin1String("empty");
+        QCOMPARE(result.value(QStringLiteral("notAMediaServer")).toBool(), answeredWhole);
         QCOMPARE(projection().size(), 2);
         QVERIFY(item(QStringLiteral("m-2")));
         QCOMPARE(item(QStringLiteral("m-1"))->resumePositionMs, 900'000);

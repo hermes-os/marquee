@@ -120,6 +120,20 @@ bool RemoteServers::anyPaired() const
     });
 }
 
+QString RemoteServers::pairingNeeded(const QString &serverId) const
+{
+    if (config(serverId) == nullptr) {
+        return {};
+    }
+    if (m_store->token(serverId).isEmpty()) {
+        return QStringLiteral("Not paired yet. Pair it with a code or a token.");
+    }
+    if (m_states.value(serverId).refused) {
+        return QStringLiteral("The server no longer accepts this device. Pair it again.");
+    }
+    return {};
+}
+
 QHash<QString, QByteArray> RemoteServers::tokens() const
 {
     QHash<QString, QByteArray> tokens;
@@ -135,7 +149,10 @@ QStringList RemoteServers::unreachableNames() const
 {
     QStringList names;
     for (const ServerConfig &config : m_store->servers()) {
-        if (config.enabled && m_states.value(config.id).status == QLatin1String("unreachable")) {
+        // One that needs pairing is named for that, which an answer would
+        // not change.
+        if (config.enabled && m_states.value(config.id).status == QLatin1String("unreachable")
+            && pairingNeeded(config.id).isEmpty()) {
             names.push_back(config.name);
         }
     }
@@ -474,7 +491,12 @@ void RemoteServers::applySyncResult(const QString &serverId, const QVariantMap &
     const bool answered = result.value(QStringLiteral("reachable")).toBool();
     const int status = result.value(QStringLiteral("status")).toInt();
     const QString message = result.value(QStringLiteral("message")).toString();
-    if (!answered) {
+    if (result.value(QStringLiteral("notAMediaServer")).toBool()) {
+        // As a test reads it: something is at the address, so the network
+        // is not the trouble, and Settings says so.
+        next.status = QStringLiteral("error");
+        next.statusText = message;
+    } else if (!answered) {
         next.status = QStringLiteral("unreachable");
         next.statusText = QStringLiteral("Unreachable: %1 Its titles stay in your library.")
                               .arg(message.isEmpty() ? QStringLiteral("no answer.") : message);

@@ -197,9 +197,9 @@ ApplicationController::ApplicationController(QObject *parent)
     connect(&m_servers, &RemoteServers::serverRemoved, this,
             &ApplicationController::remoteServerForgetRequested);
     connect(&m_servers, &RemoteServers::statusChanged, this,
-            &ApplicationController::updateServersWithOfflineDrives);
+            &ApplicationController::updateServerNotices);
     connect(&m_servers, &RemoteServers::serversChanged, this,
-            &ApplicationController::updateServersWithOfflineDrives);
+            &ApplicationController::updateServerNotices);
     connect(&m_cloud, &CloudLibrary::ingestFinished, this,
             &ApplicationController::syncMediaServers);
     // The cloud library is gone for a Kids profile, whatever the server says.
@@ -522,37 +522,68 @@ void ApplicationController::publishProjection()
     const ShellDrivesHome shell(m_shellDrivesHome);
     m_homeRows.replaceItems(visible);
 
+    m_serversWithTitles.clear();
     m_serversWithOfflineTitles.clear();
     for (const MediaItem &item : std::as_const(visible)) {
-        if (item.isRemote() && !item.remoteAvailable) {
-            m_serversWithOfflineTitles.insert(item.remoteServerId);
+        if (item.isRemote()) {
+            m_serversWithTitles.insert(item.remoteServerId);
+            if (!item.remoteAvailable) {
+                m_serversWithOfflineTitles.insert(item.remoteServerId);
+            }
         }
     }
-    updateServersWithOfflineDrives();
+    updateServerNotices();
 }
 
-void ApplicationController::updateServersWithOfflineDrives()
+void ApplicationController::updateServerNotices()
 {
-    QStringList names;
+    // Play refuses every title of a server that is not reachable, drive or
+    // not, so such a server is named as unreachable (`RemoteServers::
+    // unreachableNames`) or as needing attention, never as a drive.
+    QStringList drives;
     for (const QString &serverId : std::as_const(m_serversWithOfflineTitles)) {
-        // Play refuses every title of a server that is not reachable, drive
-        // or not: an unreachable one has its own line in the notice, and
-        // one that answered with an error has none (issues.md).
         if (const ServerConfig *server = m_servers.config(serverId);
             server != nullptr && m_servers.reachable(serverId)) {
-            names.push_back(server->name);
+            drives.push_back(server->name);
         }
     }
-    names.sort(Qt::CaseInsensitive);
-    if (names != m_serversWithOfflineDrives) {
-        m_serversWithOfflineDrives = names;
+    drives.sort(Qt::CaseInsensitive);
+    if (drives != m_serversWithOfflineDrives) {
+        m_serversWithOfflineDrives = drives;
         emit serversWithOfflineDrivesChanged();
+    }
+
+    // Play refuses a server's titles until something is put right: pairing
+    // (whatever the last check heard), or the error Settings shows. A server
+    // with no titles here (added and never paired, say) waits on nothing.
+    QStringList attention;
+    for (const QString &serverId : std::as_const(m_serversWithTitles)) {
+        const ServerConfig *server = m_servers.config(serverId);
+        if (server == nullptr || !server->enabled || m_servers.reachable(serverId)) {
+            continue;
+        }
+        if (const QString pairing = m_servers.pairingNeeded(serverId); !pairing.isEmpty()) {
+            attention.push_back(QStringLiteral("%1: %2").arg(server->name, pairing));
+        } else if (const RemoteServers::State state = m_servers.state(serverId);
+                   state.status == QLatin1String("error")) {
+            attention.push_back(QStringLiteral("%1: %2").arg(server->name, state.statusText));
+        }
+    }
+    attention.sort(Qt::CaseInsensitive);
+    if (attention != m_serversNeedingAttention) {
+        m_serversNeedingAttention = attention;
+        emit serversNeedingAttentionChanged();
     }
 }
 
 QStringList ApplicationController::serversWithOfflineDrives() const
 {
     return m_serversWithOfflineDrives;
+}
+
+QStringList ApplicationController::serversNeedingAttention() const
+{
+    return m_serversNeedingAttention;
 }
 
 bool ApplicationController::setUnavailableRoots(const QStringList &paths, QSet<QString> rootIds)
@@ -1185,12 +1216,36 @@ void ApplicationController::playRemote(const MediaItem &item, bool fromStart)
         return;
     }
     if (!m_servers.reachable(item.remoteServerId)) {
-        // Nothing is asked of the server here: the last sync already learned
-        // it is away, and a request now could only wait for its timeout.
-        raiseError(QStringLiteral("Media server unreachable"),
-                   QStringLiteral("%1 cannot be reached right now. %2 plays when it answers "
-                                  "again, from where you left it.")
-                       .arg(server->name, item.title));
+        // Nothing is asked of the server here: the last sync or test already
+        // learned why it cannot play, and the refusal says what Settings does.
+        const RemoteServers::State state = m_servers.state(item.remoteServerId);
+        if (!m_servers.pairingNeeded(item.remoteServerId).isEmpty()) {
+            raiseError(QStringLiteral("Media server not paired"),
+                       (m_servers.tokens().contains(item.remoteServerId)
+                            ? QStringLiteral("%1 no longer accepts this device. Pair it again in "
+                                             "Settings, under Media Servers, and %2 plays from "
+                                             "where you left it.")
+                            : QStringLiteral("%1 is not paired with this device. Pair it in "
+                                             "Settings, under Media Servers, and %2 plays from "
+                                             "where you left it."))
+                           .arg(server->name, item.title));
+        } else if (state.status == QLatin1String("error")) {
+            // A server's own message may end without a stop.
+            QString said = state.statusText.trimmed();
+            if (!said.isEmpty() && !QStringLiteral(".!?…").contains(said.back())) {
+                said += QLatin1Char('.');
+            }
+            raiseError(QStringLiteral("Media server error"),
+                       QStringLiteral("%1: %2 See it in Settings, under Media Servers. %3 plays once "
+                                      "it connects again, from where you left it.")
+                           .arg(server->name, said, item.title));
+        } else {
+            // A request now could only wait for its timeout.
+            raiseError(QStringLiteral("Media server unreachable"),
+                       QStringLiteral("%1 cannot be reached right now. %2 plays when it answers "
+                                      "again, from where you left it.")
+                           .arg(server->name, item.title));
+        }
         return;
     }
     if (!item.remoteAvailable) {

@@ -20,6 +20,11 @@ Rectangle {
     // drive of theirs (`ApplicationController::serversWithOfflineDrives`).
     // That drive's titles stay listed too.
     property var drives: []
+    // The media servers that answer but need something put right in
+    // Settings, one line each: the name and what Settings says of it
+    // (`ApplicationController::serversNeedingAttention`). Their titles stay
+    // listed too.
+    property var attention: []
     property bool leanBack: false
 
     // How many names a part lists before the rest are counted.
@@ -58,6 +63,21 @@ Rectangle {
                 hint: root.drives.length === 1
                     ? qsTr("The titles on that drive and your progress are kept, and play again once the server can read it.")
                     : qsTr("The titles on those drives and your progress are kept, and play again once the servers can read them.")
+            })
+        }
+        if (root.attention.length > 0) {
+            parts.push({
+                glyph: "network",
+                names: root.attention,
+                // A line says what is wrong, so it wraps rather than elides.
+                wraps: true,
+                title: root.attention.length === 1
+                    ? qsTr("A media server needs attention")
+                    : qsTr("%1 media servers need attention").arg(root.attention.length),
+                // Each line says what to put right; the hint says where.
+                hint: root.attention.length === 1
+                    ? qsTr("Its titles and your progress are kept, and play again once it connects. See it in Settings, under Media Servers.")
+                    : qsTr("Their titles and your progress are kept, and play again once they connect. See them in Settings, under Media Servers.")
             })
         }
         return parts.map(part => Object.assign(part, {
@@ -113,6 +133,8 @@ Rectangle {
                 model: root.sections
 
                 Column {
+                    id: part
+
                     required property var modelData
 
                     width: parent.width
@@ -141,7 +163,8 @@ Rectangle {
                             font.pixelSize: Theme.scaled(12, 17, root.leanBack)
                             // The end of a path says which folder, its start
                             // says which drive; both are kept.
-                            elide: Text.ElideMiddle
+                            elide: part.modelData.wraps ? Text.ElideNone : Text.ElideMiddle
+                            wrapMode: part.modelData.wraps ? Text.Wrap : Text.NoWrap
                         }
                     }
 

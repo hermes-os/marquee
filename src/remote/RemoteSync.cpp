@@ -82,6 +82,9 @@ struct RemoteSync::Run
     // Only sends progress recorded since the last push; reports no
     // capabilities.
     bool pushOnly{false};
+    // Something answered, but not as a media server (`kNotAMediaServer`):
+    // not reachable, and not the network's fault either.
+    bool notAMediaServer{false};
     QStringList stories;
     QVector<RemoteArtworkNeed> artwork;
     qsizetype next{0};
@@ -210,6 +213,7 @@ std::optional<remote::Capabilities> RemoteSync::capabilitiesIn(const std::shared
     }
     std::optional<remote::Capabilities> capabilities = remote::parseCapabilities(reply.json());
     if (!capabilities) {
+        run->notAMediaServer = true;
         finish(run, false, 0, kNotAMediaServer);
     }
     return capabilities;
@@ -263,6 +267,7 @@ void RemoteSync::fetchCatalog(const std::shared_ptr<Run> &run)
                      const std::optional<RemoteCatalogPage> parsed =
                          remote::parseCatalog(reply.json());
                      if (!parsed) {
+                         run->notAMediaServer = true;
                          finish(run, false, 0, kNotAMediaServer);
                          return;
                      }
@@ -645,6 +650,7 @@ void RemoteSync::finish(const std::shared_ptr<Run> &run, bool reachable, int sta
                       QVariantMap{{QStringLiteral("reachable"), reachable},
                                   {QStringLiteral("status"), status},
                                   {QStringLiteral("message"), message},
+                                  {QStringLiteral("notAMediaServer"), run->notAMediaServer},
                                   {QStringLiteral("kind"), run->capabilities.kind},
                                   {QStringLiteral("name"), run->capabilities.name},
                                   {QStringLiteral("cloudLibrary"), run->capabilities.cloudLibrary},
