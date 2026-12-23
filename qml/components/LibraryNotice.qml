@@ -125,7 +125,9 @@ Rectangle {
                         color: Theme.textPrimary
                         font.pixelSize: Theme.scaled(14, 20, root.leanBack)
                         font.weight: Font.DemiBold
-                        elide: Text.ElideRight
+                        // A heading reads whole: on a narrow notice it takes
+                        // a second line rather than losing its end.
+                        wrapMode: Text.Wrap
                     }
 
                     Repeater {

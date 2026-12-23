@@ -29,6 +29,12 @@ marquee_add_test(tst_soft_shadow
     browse/tst_soft_shadow.cpp
 )
 
+# Home's LibraryNotice at 320, 360 and 390 px: nothing past its edge, every
+# heading and hint whole.
+marquee_add_test(tst_library_notice
+    browse/tst_library_notice.cpp
+)
+
 marquee_add_test(tst_navigation_controller
     navigation/tst_navigation_controller.cpp
 )
