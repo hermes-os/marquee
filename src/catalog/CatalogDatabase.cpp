@@ -412,6 +412,50 @@ struct Migration
                     REFERENCES library_roots(id)
                     ON DELETE CASCADE
             )
+         )SQL")}},
+        {10,
+         // Whether the server can read the title's file now, and whether it
+         // can read its library at all (Tape Machine says so for its whole
+         // catalog, not per title). A server keeps a title of a drive that
+         // is away in its catalog, marked unavailable, and says so again
+         // when the drive is back. Rows stored before then were all playable
+         // as far as anyone knew, and a title that went away before then
+         // would not be sent again until it changed: the cursors go, so the
+         // next sync asks every server for its whole catalog. Also which
+         // token the server's cursor (and migration 11's records) belong to,
+         // as a short hash of it: a sync or a clear under another token
+         // starts the server over, as it does a row from before then, kept
+         // for no token (`CatalogStore::adoptRemoteToken`). And whether a
+         // title's story map did not come: it waits until a catalog page
+         // lists the title again, so a server that sends deltas is not asked
+         // for it at every sync.
+         {QStringLiteral("ALTER TABLE remote_titles "
+                         "ADD COLUMN available INTEGER NOT NULL DEFAULT 1"),
+          QStringLiteral("ALTER TABLE remote_titles "
+                         "ADD COLUMN story_missed INTEGER NOT NULL DEFAULT 0"),
+          QStringLiteral("ALTER TABLE remote_sync "
+                         "ADD COLUMN library_available INTEGER NOT NULL DEFAULT 1"),
+          QStringLiteral("ALTER TABLE remote_sync ADD COLUMN token_fingerprint TEXT"),
+          QStringLiteral("UPDATE remote_sync SET catalog_cursor = NULL")}},
+        {11,
+         // When each profile last cleared its watch history, once for every
+         // library root the catalog held then. Progress from before then for
+         // a title of one of those roots that reaches this catalog later (a
+         // server's copy, a device that was offline) was cleared with the
+         // rest, so it is stored as cleared too. A root that comes after the
+         // clear, such as a server paired later, keeps its own history, and
+         // a root's record goes with the root. Profiles live in
+         // profiles.json, so the profile has nothing to reference.
+         {QStringLiteral(R"SQL(
+            CREATE TABLE watch_history_cleared (
+                profile_id TEXT NOT NULL,
+                library_root_id TEXT NOT NULL,
+                cleared_at TEXT NOT NULL,
+                PRIMARY KEY (profile_id, library_root_id),
+                FOREIGN KEY (library_root_id)
+                    REFERENCES library_roots(id)
+                    ON DELETE CASCADE
+            )
          )SQL")}}
     };
 }

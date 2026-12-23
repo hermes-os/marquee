@@ -91,6 +91,14 @@ class ApplicationController final : public QObject
     /// scan that reads the folder.
     Q_PROPERTY(QStringList unavailableLibraryRoots READ unavailableLibraryRoots
                    NOTIFY unavailableLibraryRootsChanged)
+    /// The media servers, by name, that Play is let through to
+    /// (`RemoteServers::reachable`) but that cannot read a drive holding some
+    /// of the titles this profile sees (or their whole library). Those titles
+    /// stay listed, as an unreachable server's do; Home says why they do not
+    /// play. A server that is unreachable, or answered with an error, is not
+    /// named here.
+    Q_PROPERTY(QStringList serversWithOfflineDrives READ serversWithOfflineDrives
+                   NOTIFY serversWithOfflineDrivesChanged)
     /// PlayerView.swift:64 resolves the startup overlay's backdrop as the
     /// playing title's display backdrop first, then its display poster. This
     /// is that source: the show backdrop, season poster chain, or title
@@ -151,6 +159,7 @@ public:
 
     [[nodiscard]] bool scanning() const;
     [[nodiscard]] QStringList unavailableLibraryRoots() const;
+    [[nodiscard]] QStringList serversWithOfflineDrives() const;
 
     [[nodiscard]] QUrl playerArtworkUrl() const;
 
@@ -239,8 +248,9 @@ public:
     /// `LibraryState.swift:933-939`: forgets every resume point. The worker
     /// answers with a fresh projection and then `watchHistoryCleared`.
     void clearWatchHistory();
-    /// Syncs every enabled, paired media server with the catalog now. Runs
-    /// on the catalog worker's thread and returns at once.
+    /// Syncs every enabled, paired media server with the catalog now, and
+    /// stops the syncs of every other one. Runs on the catalog worker's
+    /// thread and returns at once.
     Q_INVOKABLE void syncMediaServers();
 
 protected:
@@ -253,6 +263,7 @@ signals:
     void nextEpisodeChanged();
     void scanningChanged();
     void unavailableLibraryRootsChanged();
+    void serversWithOfflineDrivesChanged();
     void playerArtworkUrlChanged();
     void errorChanged();
     void activeProfileChanged();
@@ -268,7 +279,8 @@ signals:
                                       bool completed,
                                       quint64 sequence);
     void profileProgressRemovalRequested(const QString &profileId);
-    void watchHistoryClearRequested(const QString &profileId);
+    void watchHistoryClearRequested(const QString &profileId,
+                                    const QHash<QString, QByteArray> &serverTokens);
     void watchHistoryCleared();
     void catalogProgressPersisted(QString mediaId, qint64 positionMs);
     void remoteSyncRequested(const QVector<RemoteEndpoint> &endpoints,
@@ -336,8 +348,14 @@ private:
     /// Plays a media server's title: its stream with this device's token,
     /// and the subtitles the server lists for it once they arrive.
     void playRemote(const MediaItem &item, bool fromStart);
+    /// Says `title` is on a drive `serverName` cannot read now.
+    void raiseDriveUnavailable(const QString &title, const QString &serverName);
+    /// Names the servers of `m_serversWithOfflineTitles` that Play is let
+    /// through to (`RemoteServers::reachable`).
+    void updateServersWithOfflineDrives();
     /// Whether `item` can be opened now: a readable file, or a title of a
-    /// media server that the last sync reached.
+    /// media server that Play is let through to (`RemoteServers::reachable`),
+    /// on a drive it can read.
     [[nodiscard]] bool canOpen(const MediaItem &item) const;
 
     NavigationController m_navigation;
@@ -383,6 +401,11 @@ private:
     // is stat'd, opened or handed to Qt Quick on the GUI thread.
     QSet<QString> m_unavailableRootIds;
     QStringList m_unavailableRootPaths;
+    // The servers whose titles in the last published projection include one
+    // they cannot read, and the names of those Play is let through to, for
+    // Home.
+    QSet<QString> m_serversWithOfflineTitles;
+    QStringList m_serversWithOfflineDrives;
     // The choice whose fade-out is running, and a serial so a completion
     // scheduled for an earlier choice cannot end a later one
     // (AppState.swift:272 and :294-305).

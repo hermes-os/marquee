@@ -4,6 +4,7 @@
 
 #include "catalog/CatalogStore.hpp"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
@@ -111,6 +112,39 @@ void rollback(QSqlDatabase &database)
     }
 }
 
+/// A short hash of `token`: enough to tell one token from another without
+/// keeping the token in the catalog.
+[[nodiscard]] QString tokenFingerprint(const QByteArray &token)
+{
+    return QString::fromLatin1(
+        QCryptographicHash::hash(token, QCryptographicHash::Sha256).toHex().left(16));
+}
+
+/// The hash of the token `serverId`'s state is kept for; empty when there
+/// is no state yet, or only state from before the hash was kept.
+[[nodiscard]] QString storedFingerprint(QSqlDatabase &database, const QString &serverId)
+{
+    QSqlQuery query = prepare(
+        database, QStringLiteral("SELECT token_fingerprint FROM remote_sync WHERE server_id = ?"));
+    query.addBindValue(serverId);
+    run(query);
+    return query.next() ? query.value(0).toString() : QString();
+}
+
+/// Adds `serverId`'s library root unless the catalog has it: a sync can land
+/// before the refresh that registers it.
+void addRemoteRoot(QSqlDatabase &database, const QString &serverId)
+{
+    QSqlQuery root = prepare(
+        database,
+        QStringLiteral("INSERT INTO library_roots (id, path, display_name, available) "
+                       "VALUES (?, ?, ?, 1) ON CONFLICT(id) DO NOTHING"));
+    root.addBindValue(serverId);
+    root.addBindValue(remoteRootPath(serverId));
+    root.addBindValue(QStringLiteral("Media server"));
+    run(root);
+}
+
 void upsertTitle(QSqlDatabase &database, const QString &serverId, const RemoteTitle &title,
                  const QString &now)
 {
@@ -152,25 +186,27 @@ void upsertTitle(QSqlDatabase &database, const QString &serverId, const RemoteTi
         database,
         QStringLiteral(
             "INSERT INTO remote_titles (media_id, server_id, remote_id, maturity_level, "
-            "duration_ms, direct_play, story, overview, genres, certification, rating, "
-            "director, cast_json, collection, episode_overview, air_date, has_poster, "
+            "duration_ms, direct_play, available, story, overview, genres, certification, "
+            "rating, director, cast_json, collection, episode_overview, air_date, has_poster, "
             "has_fanart, has_thumb, subtitles) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(media_id) DO UPDATE SET maturity_level = excluded.maturity_level, "
             "duration_ms = excluded.duration_ms, direct_play = excluded.direct_play, "
+            "available = excluded.available, "
             "story = excluded.story, overview = excluded.overview, genres = excluded.genres, "
             "certification = excluded.certification, rating = excluded.rating, "
             "director = excluded.director, cast_json = excluded.cast_json, "
             "collection = excluded.collection, episode_overview = excluded.episode_overview, "
             "air_date = excluded.air_date, has_poster = excluded.has_poster, "
             "has_fanart = excluded.has_fanart, has_thumb = excluded.has_thumb, "
-            "subtitles = excluded.subtitles"));
+            "subtitles = excluded.subtitles, story_missed = 0"));
     remote.addBindValue(mediaId);
     remote.addBindValue(serverId);
     remote.addBindValue(title.remoteId);
     remote.addBindValue(title.maturityLevel >= 0 ? QVariant(title.maturityLevel) : QVariant());
     remote.addBindValue(std::max<qint64>(0, title.durationMs));
     remote.addBindValue(title.directPlay ? 1 : 0);
+    remote.addBindValue(title.available ? 1 : 0);
     remote.addBindValue(title.story ? 1 : 0);
     remote.addBindValue(textOrNull(title.overview));
     remote.addBindValue(genresJson(title.genres));
@@ -191,7 +227,7 @@ void upsertTitle(QSqlDatabase &database, const QString &serverId, const RemoteTi
 }
 }
 
-void CatalogStore::applyRemoteCatalog(const QString &serverId, const RemoteCatalogPage &page)
+bool CatalogStore::applyRemoteCatalog(const QString &serverId, const RemoteCatalogPage &page)
 {
     if (serverId.isEmpty()) {
         throw std::runtime_error("A media server's catalog needs the server's id");
@@ -200,16 +236,7 @@ void CatalogStore::applyRemoteCatalog(const QString &serverId, const RemoteCatal
     const QString now = timestamp(QDateTime::currentDateTimeUtc());
     run(database, QStringLiteral("BEGIN IMMEDIATE"));
     try {
-        // The root may be new to this catalog when a sync lands before the
-        // refresh that registers it.
-        QSqlQuery root = prepare(
-            database,
-            QStringLiteral("INSERT INTO library_roots (id, path, display_name, available) "
-                           "VALUES (?, ?, ?, 1) ON CONFLICT(id) DO NOTHING"));
-        root.addBindValue(serverId);
-        root.addBindValue(remoteRootPath(serverId));
-        root.addBindValue(QStringLiteral("Media server"));
-        run(root);
+        addRemoteRoot(database, serverId);
 
         QSet<QString> kept;
         for (const RemoteTitle &title : page.titles) {
@@ -252,15 +279,26 @@ void CatalogStore::applyRemoteCatalog(const QString &serverId, const RemoteCatal
             }
         }
 
+        // Every page says whether the library can be read, full or not, and
+        // a change of it changes every title of the server.
+        QSqlQuery stored = prepare(
+            database,
+            QStringLiteral("SELECT library_available FROM remote_sync WHERE server_id = ?"));
+        stored.addBindValue(serverId);
+        run(stored);
+        const bool wasAvailable = !stored.next() || stored.value(0).toBool();
         QSqlQuery cursor = prepare(
             database,
-            QStringLiteral("INSERT INTO remote_sync (server_id, catalog_cursor, synced_at) "
-                           "VALUES (?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET "
+            QStringLiteral("INSERT INTO remote_sync "
+                           "(server_id, catalog_cursor, synced_at, library_available) "
+                           "VALUES (?, ?, ?, ?) ON CONFLICT(server_id) DO UPDATE SET "
                            "catalog_cursor = excluded.catalog_cursor, "
-                           "synced_at = excluded.synced_at"));
+                           "synced_at = excluded.synced_at, "
+                           "library_available = excluded.library_available"));
         cursor.addBindValue(serverId);
         cursor.addBindValue(textOrNull(page.cursor));
         cursor.addBindValue(now);
+        cursor.addBindValue(page.libraryAvailable ? 1 : 0);
         run(cursor);
 
         QSqlQuery touch = prepare(
@@ -272,6 +310,8 @@ void CatalogStore::applyRemoteCatalog(const QString &serverId, const RemoteCatal
         run(touch);
 
         run(database, QStringLiteral("COMMIT"));
+        return page.full || !page.titles.isEmpty() || !page.removed.isEmpty()
+            || wasAvailable != page.libraryAvailable;
     } catch (...) {
         rollback(database);
         throw;
@@ -288,13 +328,49 @@ QString CatalogStore::remoteCursor(const QString &serverId)
     return query.next() ? query.value(0).toString() : QString();
 }
 
-void CatalogStore::clearRemoteCursor(const QString &serverId)
+void CatalogStore::adoptRemoteToken(const QString &serverId, const QByteArray &token)
 {
-    QSqlQuery query = prepare(
-        m_database.connection(),
-        QStringLiteral("UPDATE remote_sync SET catalog_cursor = NULL WHERE server_id = ?"));
-    query.addBindValue(serverId);
-    run(query);
+    if (serverId.isEmpty() || token.isEmpty()) {
+        throw std::runtime_error("A media server's token needs the server's id and the token");
+    }
+    // Each sync asks; only a change takes the write lock.
+    QSqlDatabase &database = m_database.connection();
+    if (storedFingerprint(database, serverId) == tokenFingerprint(token)) {
+        return;
+    }
+    run(database, QStringLiteral("BEGIN IMMEDIATE"));
+    try {
+        recordRemoteToken(serverId, token);
+        run(database, QStringLiteral("COMMIT"));
+    } catch (...) {
+        rollback(database);
+        throw;
+    }
+}
+
+void CatalogStore::recordRemoteToken(const QString &serverId, const QByteArray &token)
+{
+    if (serverId.isEmpty() || token.isEmpty()) {
+        throw std::runtime_error("A media server's token needs the server's id and the token");
+    }
+    QSqlDatabase &database = m_database.connection();
+    const QString fingerprint = tokenFingerprint(token);
+    if (storedFingerprint(database, serverId) == fingerprint) {
+        return;
+    }
+    addRemoteRoot(database, serverId);
+    QSqlQuery forget = prepare(
+        database, QStringLiteral("DELETE FROM watch_history_cleared WHERE library_root_id = ?"));
+    forget.addBindValue(serverId);
+    run(forget);
+    QSqlQuery adopt = prepare(
+        database,
+        QStringLiteral("INSERT INTO remote_sync (server_id, catalog_cursor, token_fingerprint) "
+                       "VALUES (?, NULL, ?) ON CONFLICT(server_id) DO UPDATE SET "
+                       "catalog_cursor = NULL, token_fingerprint = excluded.token_fingerprint"));
+    adopt.addBindValue(serverId);
+    adopt.addBindValue(fingerprint);
+    run(adopt);
 }
 
 void CatalogStore::setRemoteReachable(const QString &serverId, bool reachable)
@@ -318,7 +394,8 @@ QVector<RemoteArtworkNeed> CatalogStore::remoteArtworkNeeds(const QString &serve
                        "FROM remote_titles WHERE server_id = ? AND ("
                        "(has_poster AND poster_cache IS NULL) OR "
                        "(has_fanart AND fanart_cache IS NULL) OR "
-                       "(has_thumb AND thumb_cache IS NULL)) ORDER BY media_id"));
+                       "(has_thumb AND thumb_cache IS NULL)) "
+                       "ORDER BY available DESC, media_id"));
     query.addBindValue(serverId);
     run(query);
     QVector<RemoteArtworkNeed> needs;
@@ -335,6 +412,32 @@ QVector<RemoteArtworkNeed> CatalogStore::remoteArtworkNeeds(const QString &serve
         }
     }
     return needs;
+}
+
+QStringList CatalogStore::remoteStoryTitles(const QString &serverId)
+{
+    QSqlQuery query = prepare(
+        m_database.connection(),
+        QStringLiteral("SELECT remote_id FROM remote_titles "
+                       "WHERE server_id = ? AND story AND NOT story_missed "
+                       "ORDER BY available DESC, remote_id"));
+    query.addBindValue(serverId);
+    run(query);
+    QStringList remoteIds;
+    while (query.next()) {
+        remoteIds.push_back(query.value(0).toString());
+    }
+    return remoteIds;
+}
+
+void CatalogStore::setRemoteStoryMissed(const QString &serverId, const QString &remoteId)
+{
+    QSqlQuery query = prepare(m_database.connection(),
+                              QStringLiteral("UPDATE remote_titles SET story_missed = 1 "
+                                             "WHERE server_id = ? AND remote_id = ?"));
+    query.addBindValue(serverId);
+    query.addBindValue(remoteId);
+    run(query);
 }
 
 void CatalogStore::setRemoteArtwork(const QString &mediaId, const QString &kind,
@@ -458,17 +561,26 @@ void CatalogStore::attachRemote(QVector<MediaItem> &items)
         QString poster;
         QString fanart;
         QString thumb;
+        bool available{true};
     };
     QStringList placeholders;
     for (qsizetype index = 0; index < serverIds.size(); ++index) {
         placeholders.push_back(QStringLiteral("?"));
     }
+    // A title plays only while the server can read both its file and its
+    // library.
     QSqlQuery query = prepare(
         m_database.connection(),
-        QStringLiteral("SELECT media_id, server_id, remote_id, maturity_level, duration_ms, "
-                       "story, overview, genres, certification, rating, director, cast_json, "
-                       "collection, episode_overview, air_date, poster_cache, fanart_cache, "
-                       "thumb_cache FROM remote_titles WHERE server_id IN (%1)")
+        QStringLiteral("SELECT title.media_id, title.server_id, title.remote_id, "
+                       "title.maturity_level, title.duration_ms, title.story, title.overview, "
+                       "title.genres, title.certification, title.rating, title.director, "
+                       "title.cast_json, title.collection, title.episode_overview, "
+                       "title.air_date, title.poster_cache, title.fanart_cache, "
+                       "title.thumb_cache, "
+                       "title.available AND coalesce(sync.library_available, 1) "
+                       "FROM remote_titles AS title "
+                       "LEFT JOIN remote_sync AS sync ON sync.server_id = title.server_id "
+                       "WHERE title.server_id IN (%1)")
             .arg(placeholders.join(QStringLiteral(", "))));
     for (const QString &serverId : std::as_const(serverIds)) {
         query.addBindValue(serverId);
@@ -495,7 +607,8 @@ void CatalogStore::attachRemote(QVector<MediaItem> &items)
                               .airDate = query.value(14).toString(),
                               .poster = query.value(15).toString(),
                               .fanart = query.value(16).toString(),
-                              .thumb = query.value(17).toString()});
+                              .thumb = query.value(17).toString(),
+                              .available = query.value(18).toBool()});
     }
 
     const QDir artwork(m_remoteArtworkDirectory);
@@ -513,6 +626,7 @@ void CatalogStore::attachRemote(QVector<MediaItem> &items)
         item.remoteId = remote.remoteId;
         item.remoteMaturity = remote.maturity;
         item.remoteStory = remote.story;
+        item.remoteAvailable = remote.available;
         // A remote title is no file on this machine.
         item.absolutePath.clear();
         if (item.durationSeconds <= 0 && remote.durationMs > 0) {

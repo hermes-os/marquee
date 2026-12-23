@@ -108,6 +108,10 @@ struct MediaItem
     int remoteMaturity{-1};
     // The server serves a branching story map for the title.
     bool remoteStory{false};
+    // False while the server cannot read the title's file, as when the drive
+    // it is on is away: the title is listed and does not play until the
+    // server says it is back.
+    bool remoteAvailable{true};
 
     [[nodiscard]] bool isRemote() const { return !remoteServerId.isEmpty(); }
 

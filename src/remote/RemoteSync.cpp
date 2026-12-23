@@ -30,6 +30,7 @@ constexpr int kDefaultPushDelayMs = 15'000;
 // sign-in page, another service, a proxy's error page.
 const QString kNotAMediaServer =
     QStringLiteral("The address answers, but not as a media server.");
+const QString kCatalogNotStored = QStringLiteral("The server's catalog could not be stored.");
 
 [[nodiscard]] QString safeName(const QString &value)
 {
@@ -131,6 +132,12 @@ void RemoteSync::sync(const RemoteEndpoint &endpoint, const QVector<LocalProfile
     if (endpoint.serverId.isEmpty() || !endpoint.baseUrl.isValid()) {
         return;
     }
+    // A run under the token before, and the profiles it matched, are that
+    // token's: this one starts over.
+    if (const auto known = m_endpoints.constFind(endpoint.serverId);
+        known != m_endpoints.cend() && known->token != endpoint.token) {
+        forget(endpoint.serverId);
+    }
     m_endpoints.insert(endpoint.serverId, endpoint);
     if (m_runs.contains(endpoint.serverId)) {
         m_queued.insert(endpoint.serverId, {endpoint, profiles});
@@ -141,6 +148,23 @@ void RemoteSync::sync(const RemoteEndpoint &endpoint, const QVector<LocalProfile
     run->profiles = profiles;
     m_runs.insert(endpoint.serverId, run);
     step(run);
+}
+
+void RemoteSync::syncServers(const QVector<RemoteEndpoint> &endpoints,
+                             const QVector<LocalProfileRef> &profiles)
+{
+    // Every server with anything running, queued or pushed has an endpoint.
+    for (const QString &serverId : m_endpoints.keys()) {
+        if (std::none_of(endpoints.cbegin(), endpoints.cend(),
+                         [&serverId](const RemoteEndpoint &listed) {
+                             return listed.serverId == serverId;
+                         })) {
+            forget(serverId);
+        }
+    }
+    for (const RemoteEndpoint &endpoint : endpoints) {
+        sync(endpoint, profiles);
+    }
 }
 
 void RemoteSync::forget(const QString &serverId)
@@ -167,14 +191,9 @@ void RemoteSync::step(const std::shared_ptr<Run> &run)
                      if (run->cancelled) {
                          return;
                      }
-                     if (!reply.ok()) {
-                         finish(run, !reply.networkError, reply.status, reply.error);
-                         return;
-                     }
                      const std::optional<remote::Capabilities> capabilities =
-                         remote::parseCapabilities(reply.json());
+                         capabilitiesIn(run, reply);
                      if (!capabilities) {
-                         finish(run, false, 0, kNotAMediaServer);
                          return;
                      }
                      run->capabilities = *capabilities;
@@ -182,8 +201,33 @@ void RemoteSync::step(const std::shared_ptr<Run> &run)
                  });
 }
 
+std::optional<remote::Capabilities> RemoteSync::capabilitiesIn(const std::shared_ptr<Run> &run,
+                                                               const remote::Reply &reply)
+{
+    if (!reply.ok()) {
+        finish(run, !reply.networkError, reply.status, reply.error);
+        return std::nullopt;
+    }
+    std::optional<remote::Capabilities> capabilities = remote::parseCapabilities(reply.json());
+    if (!capabilities) {
+        finish(run, false, 0, kNotAMediaServer);
+    }
+    return capabilities;
+}
+
 void RemoteSync::fetchCatalog(const std::shared_ptr<Run> &run)
 {
+    // The cursor, and the clears that decide what the server's watch state
+    // means here, belong to a token: no catalog or watch state is read, and
+    // no progress is sent, under one the catalog does not hold the server's
+    // state for. The next sync tries again.
+    try {
+        m_storeAccess().adoptRemoteToken(run->endpoint.serverId, run->endpoint.token);
+    } catch (const std::exception &error) {
+        qCWarning(logRemote) << "media server token not recorded:" << error.what();
+        finish(run, true, 0, kCatalogNotStored);
+        return;
+    }
     QString cursor;
     try {
         cursor = m_storeAccess().remoteCursor(run->endpoint.serverId);
@@ -224,23 +268,40 @@ void RemoteSync::fetchCatalog(const std::shared_ptr<Run> &run)
                      }
                      const RemoteCatalogPage &page = *parsed;
                      try {
-                         m_storeAccess().applyRemoteCatalog(run->endpoint.serverId, page);
+                         if (m_storeAccess().applyRemoteCatalog(run->endpoint.serverId, page)) {
+                             run->changed = true;
+                         }
                      } catch (const std::exception &error) {
                          qCWarning(logRemote) << "media server catalog not stored:" << error.what();
-                         finish(run, true, 0,
-                                QStringLiteral("The server's catalog could not be stored."));
+                         finish(run, true, 0, kCatalogNotStored);
                          return;
                      }
-                     if (page.full || !page.titles.isEmpty() || !page.removed.isEmpty()) {
-                         run->changed = true;
-                     }
-                     for (const RemoteTitle &title : page.titles) {
-                         if (title.story && !title.remoteId.isEmpty()
+                     // The story maps of this page's titles that the cache
+                     // lacks, in the page's order, then every other one the
+                     // catalog lists, so the maps a stopped sync did not get
+                     // come with this one; less those that did not come and
+                     // wait for their titles to be listed again. A map left
+                     // behind that cannot come then never holds back the
+                     // page's own.
+                     const auto wanted = [this, &run](const QString &remoteId) {
+                         return !remoteId.isEmpty() && !run->stories.contains(remoteId)
                              && !QFileInfo::exists(storyMapPath(m_artworkDirectory,
-                                                                run->endpoint.serverId,
-                                                                title.remoteId))) {
+                                                                run->endpoint.serverId, remoteId));
+                     };
+                     for (const RemoteTitle &title : page.titles) {
+                         if (title.story && wanted(title.remoteId)) {
                              run->stories.push_back(title.remoteId);
                          }
+                     }
+                     try {
+                         for (const QString &remoteId :
+                              m_storeAccess().remoteStoryTitles(run->endpoint.serverId)) {
+                             if (wanted(remoteId)) {
+                                 run->stories.push_back(remoteId);
+                             }
+                         }
+                     } catch (const std::exception &error) {
+                         qCWarning(logRemote) << "story list not read:" << error.what();
                      }
                      run->next = 0;
                      fetchStories(run);
@@ -273,19 +334,57 @@ void RemoteSync::fetchStories(const std::shared_ptr<Run> &run)
                      if (run->cancelled) {
                          return;
                      }
-                     if (reply.networkError) {
-                         finish(run, false, 0, reply.error);
+                     if (reply.ok() && QJsonDocument::fromJson(reply.body).isObject()
+                         && writeAtomically(storyMapPath(m_artworkDirectory,
+                                                         run->endpoint.serverId, remoteId),
+                                            reply.body)) {
+                         run->changed = true;
+                         fetchStories(run);
                          return;
                      }
-                     if (reply.ok() && QJsonDocument::fromJson(reply.body).isObject()) {
-                         if (writeAtomically(storyMapPath(m_artworkDirectory,
-                                                          run->endpoint.serverId, remoteId),
-                                             reply.body)) {
-                             run->changed = true;
-                         }
+                     if (reply.networkError) {
+                         checkServerAfterStory(run, remoteId);
+                         return;
                      }
+                     // The server answered without the map, or it could not
+                     // be kept here.
+                     markStoryMissed(run, remoteId);
                      fetchStories(run);
                  });
+}
+
+void RemoteSync::checkServerAfterStory(const std::shared_ptr<Run> &run, const QString &remoteId)
+{
+    // The server may have gone away. If its capabilities do not come, the
+    // sync ends there, as it would at its start, and marks nothing, so the
+    // next sync asks for the map again. If they come, the map cannot come:
+    // it is marked, and the sync asks for no more maps this time, since each
+    // could take as long, and goes on.
+    remote::send(*m_network, this,
+                 remote::Request{.verb = "GET",
+                                 .url = remote::apiUrl(run->endpoint.baseUrl,
+                                                       QStringLiteral("capabilities")),
+                                 .token = run->endpoint.token,
+                                 .timeoutMs = m_timeoutMs},
+                 [this, run, remoteId](const remote::Reply &reply) {
+                     if (run->cancelled || !capabilitiesIn(run, reply)) {
+                         return;
+                     }
+                     markStoryMissed(run, remoteId);
+                     run->next = run->stories.size();
+                     fetchStories(run);
+                 });
+}
+
+void RemoteSync::markStoryMissed(const std::shared_ptr<Run> &run, const QString &remoteId)
+{
+    // It waits until a catalog page lists its title again, so a server that
+    // sends deltas is not asked for it at every sync.
+    try {
+        m_storeAccess().setRemoteStoryMissed(run->endpoint.serverId, remoteId);
+    } catch (const std::exception &error) {
+        qCWarning(logRemote) << "missing story map not recorded:" << error.what();
+    }
 }
 
 void RemoteSync::fetchArtwork(const std::shared_ptr<Run> &run)
@@ -519,10 +618,17 @@ void RemoteSync::finish(const std::shared_ptr<Run> &run, bool reachable, int sta
     }
     const QString serverId = run->endpoint.serverId;
     m_runs.remove(serverId);
-    try {
-        m_storeAccess().setRemoteReachable(serverId, reachable && (status == 0 || status < 400));
-    } catch (const std::exception &error) {
-        qCWarning(logRemote) << "server state not recorded:" << error.what();
+    // A push asks nothing that would say the server is there, and one the
+    // server refuses ends as an accepted one does: only a network error is
+    // news, so the last sync's word stands otherwise.
+    if (!run->pushOnly || !reachable) {
+        try {
+            // A redirect is not the server's answer either: the client
+            // follows none, so nothing past it was read.
+            m_storeAccess().setRemoteReachable(serverId, reachable && status < 300);
+        } catch (const std::exception &error) {
+            qCWarning(logRemote) << "server state not recorded:" << error.what();
+        }
     }
     if (run->changed) {
         emit catalogChanged(serverId);
@@ -576,7 +682,8 @@ void RemoteSync::push(const QString &serverId)
     for (auto it = matches.constBegin(); it != matches.constEnd(); ++it) {
         run->profilePairs.push_back({it.key(), it.value()});
     }
-    // A push is a run of its own, so `finish` reports its outcome as well.
+    // A push is a run of its own: a sync asked for meanwhile waits behind it,
+    // and `finish` records a network error it meets.
     m_runs.insert(serverId, run);
     pushProfiles(run, false);
 }

@@ -33,6 +33,10 @@ class RemoteServers final : public QAbstractListModel
     /// The enabled servers the last sync could not reach, by name. Their
     /// titles stay in the library with the progress made on them.
     Q_PROPERTY(QStringList unreachableNames READ unreachableNames NOTIFY statusChanged)
+    /// Some server is paired and, as far as this session has heard, still
+    /// accepts this device, switched on or not: a clear of watch history
+    /// reaches it, at once or when it answers again.
+    Q_PROPERTY(bool anyPaired READ anyPaired NOTIFY pairingChanged)
 
 public:
     enum Role {
@@ -58,6 +62,10 @@ public:
         bool cloudLibrary{false};
         bool restricted{false};
         QDateTime syncedAt{};
+        // The server answered this device's token with 401. Kept apart from
+        // `status`, which switching off or a check that gets no answer
+        // replaces; a new token or an answer that accepts it clears it.
+        bool refused{false};
     };
 
     explicit RemoteServers(ServerStore *store, QObject *parent = nullptr);
@@ -69,6 +77,10 @@ public:
     [[nodiscard]] QString message() const { return m_message; }
     [[nodiscard]] bool busy() const { return m_busy > 0; }
     [[nodiscard]] QStringList unreachableNames() const;
+    [[nodiscard]] bool anyPaired() const;
+    /// The token of every paired server by id, switched on or not: the
+    /// servers a clear of watch history reaches.
+    [[nodiscard]] QHash<QString, QByteArray> tokens() const;
 
     /// Adds the server at `address` (`media.example.com:8420`,
     /// `https://media.example.com`) under `name`, checks that it answers, and
@@ -101,7 +113,7 @@ public:
     [[nodiscard]] State state(const QString &serverId) const;
     [[nodiscard]] QString displayName(const QString &serverId) const;
     /// Whether a title of `serverId` can be asked for now: enabled, paired,
-    /// and the last sync reached it.
+    /// and online by its last sync or test, or still being checked.
     [[nodiscard]] bool reachable(const QString &serverId) const;
     /// How a sync of `serverId` ended (`RemoteSync::syncFinished`).
     void applySyncResult(const QString &serverId, const QVariantMap &result);
@@ -119,6 +131,9 @@ signals:
     void serversChanged();
     /// The viewer removed `serverId`; its rows should go.
     void serverRemoved(QString serverId);
+    /// A server was paired or removed, or refused this device or accepted
+    /// it again.
+    void pairingChanged();
     /// A paired server answered a test: its catalog should be synced now.
     void syncRequested();
 

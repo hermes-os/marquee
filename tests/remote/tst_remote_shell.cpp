@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QProcess>
@@ -14,6 +15,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QUrlQuery>
+
+#include <algorithm>
 
 #include "app/AppPaths.hpp"
 #include "app/ApplicationController.hpp"
@@ -134,15 +137,27 @@ void snapshot(const Shell &shell, const char *name)
 {
     return remoteMediaId(kServerId, remoteId);
 }
+
+/// A watch-state entry as the server holds it.
+[[nodiscard]] QJsonObject progressEntry(const QString &remoteId, qint64 positionMs,
+                                        const QDateTime &at)
+{
+    return QJsonObject{{QStringLiteral("id"), remoteId},
+                       {QStringLiteral("position_ms"), positionMs},
+                       {QStringLiteral("duration_ms"), qint64{5'400'000}},
+                       {QStringLiteral("watched"), false},
+                       {QStringLiteral("updated_at"), at.toString(Qt::ISODateWithMs)}};
+}
 }
 
 class RemoteShellTest final : public QObject
 {
     Q_OBJECT
 
-    // The shell starts with one local film and one paired server, as a
-    // previous session left them in the config directory.
-    [[nodiscard]] bool start(Shell &shell, MockMediaApi &api)
+    /// Starts the app with one local film and the mock server, Den, switched
+    /// on and paired unless `paired` is false, as a previous session left
+    /// them in the config directory.
+    [[nodiscard]] bool start(Shell &shell, MockMediaApi &api, bool paired = true)
     {
         const auto failed = [](const char *step) {
             qWarning("shell did not start: %s", step);
@@ -158,7 +173,8 @@ class RemoteShellTest final : public QObject
                                                               {QStringLiteral("url"), api.baseUrl()},
                                                               {QStringLiteral("enabled"), true}}}}})
             || !writeJson(AppPaths::serverTokensFile(),
-                          QJsonObject{{kServerId, QString::fromUtf8(api.token)}})) {
+                          paired ? QJsonObject{{kServerId, QString::fromUtf8(api.token)}}
+                                 : QJsonObject{})) {
             return failed("fixture files");
         }
         shell.controller = std::make_unique<ApplicationController>();
@@ -305,6 +321,527 @@ private slots:
         shell.controller->dismissError();
         shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
         QCOMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+    }
+
+    // A title on a drive the server cannot read stays listed, is refused at
+    // once without asking the server for its stream, is never Play
+    // Something's pick and never the next episode, and plays once the server
+    // says the drive is back.
+    void aTitleOnAnOfflineDriveIsListedButDoesNotPlay()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        QJsonObject away = api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998);
+        away.insert(QStringLiteral("available"), false);
+        QJsonObject awayEpisode =
+            api.episode(QStringLiteral("e-2"), QStringLiteral("Lighthouse"), 1, 2, QStringLiteral("Keeper"));
+        awayEpisode.insert(QStringLiteral("available"), false);
+        api.titles = QJsonArray{away,
+                                api.episode(QStringLiteral("e-1"), QStringLiteral("Lighthouse"), 1, 1,
+                                            QStringLiteral("Beacon")),
+                                awayEpisode};
+        Shell shell;
+        QVERIFY(start(shell, api));
+        QTRY_VERIFY_WITH_TIMEOUT(shell.hasTitle(idOf(QStringLiteral("m-1"))), 20'000);
+        QTRY_VERIFY(shell.controller->shows()->episodeForId(idOf(QStringLiteral("e-2"))).has_value());
+        QTRY_COMPARE(shell.controller->servers()->state(kServerId).status, QStringLiteral("online"));
+        // Home says which server has a drive away, for as long as it is.
+        QTRY_VERIFY(shell.find("homeLibraryNotice") != nullptr
+                    && shell.find("homeLibraryNotice")->isVisible());
+        const QString notice = shell.find("homeLibraryNotice")->property("text").toString();
+        QVERIFY(notice.startsWith(QStringLiteral("A media server drive is offline\nDen\n")));
+        snapshot(shell, "home-server-drive-offline");
+
+        const QUrl awayStream(api.baseUrl() + QStringLiteral("/api/v1/stream/m-1"));
+        const qsizetype catalogsBefore = api.requests(QStringLiteral("/api/v1/catalog")).size();
+        QElapsedTimer clock;
+        clock.start();
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QVERIFY(clock.elapsed() < 100);
+        QCOMPARE(shell.controller->errorTitle(), QStringLiteral("Title unavailable"));
+        QVERIFY(shell.controller->errorMessage().contains(QStringLiteral("Harbor Lights")));
+        QVERIFY(shell.controller->errorMessage().contains(QStringLiteral("Den")));
+        QVERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+        // No stream was granted or handed to the player...
+        QVERIFY(shell.controller->player()->currentFileUrl().isEmpty());
+        QVERIFY(!stream_access::lookup(awayStream).has_value());
+        // ...and a sync asks whether the drive is back.
+        QTRY_VERIFY(api.requests(QStringLiteral("/api/v1/catalog")).size() > catalogsBefore);
+        shell.controller->dismissError();
+
+        // The episode after one that plays is on the drive that is away.
+        shell.controller->playMediaId(idOf(QStringLiteral("e-1")));
+        QCOMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+        const QUrl playing = shell.controller->player()->currentFileUrl();
+        QCOMPARE(playing, QUrl(api.baseUrl() + QStringLiteral("/api/v1/stream/e-1")));
+        QVERIFY(!shell.controller->playNextEpisode(idOf(QStringLiteral("e-1"))));
+        QCOMPARE(shell.controller->errorTitle(), QStringLiteral("Title unavailable"));
+        QCOMPARE(shell.controller->player()->mediaId(), idOf(QStringLiteral("e-1")));
+        QCOMPARE(shell.controller->player()->currentFileUrl(), playing);
+        shell.controller->dismissError();
+        shell.controller->navigation()->goHome();
+        QTRY_VERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+
+        // Play Something passes it over even when it is the first pick.
+        HomeRowsModel *rows = shell.controller->homeRows();
+        QString salt;
+        for (int index = 0; index < 200 && salt.isEmpty(); ++index) {
+            const QString candidate = QStringLiteral("salt-%1").arg(index);
+            rows->setPlaySomethingSaltForTest([candidate] { return candidate; });
+            if (rows->playSomethingCandidates().value(0) == idOf(QStringLiteral("m-1"))) {
+                salt = candidate;
+            }
+        }
+        QVERIFY(!salt.isEmpty());
+        shell.controller->playSomething();
+        QTRY_COMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+        QVERIFY(shell.controller->player()->mediaId() != idOf(QStringLiteral("m-1")));
+        shell.controller->navigation()->goHome();
+        QTRY_VERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+
+        // The player asks for a title's subtitles as it opens it, so none
+        // asked for means neither was opened. (The stream requests are the
+        // proof in a display-backed run; offscreen, libmpv loads nothing.)
+        QTest::qWait(300);
+        QVERIFY(api.requests(QStringLiteral("/api/v1/subtitles/m-1")).isEmpty());
+        QVERIFY(api.requests(QStringLiteral("/api/v1/subtitles/e-2")).isEmpty());
+        QVERIFY(api.requests(QStringLiteral("/api/v1/stream/m-1")).isEmpty());
+        QVERIFY(api.requests(QStringLiteral("/api/v1/stream/e-2")).isEmpty());
+
+        // The drive is back: the next sync's delta says so, the notice goes
+        // and the film plays.
+        away.insert(QStringLiteral("available"), true);
+        api.titles.replace(0, away);
+        awayEpisode.insert(QStringLiteral("available"), true);
+        api.titles.replace(2, awayEpisode);
+        ++api.cursor;
+        shell.controller->syncMediaServers();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            shell.controller->library()->itemForId(idOf(QStringLiteral("m-1")))->remoteAvailable, 20'000);
+        QTRY_VERIFY(!shell.find("homeLibraryNotice")->isVisible());
+        QVERIFY(shell.controller->serversWithOfflineDrives().isEmpty());
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QCOMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+        QCOMPARE(shell.controller->player()->currentFileUrl(),
+                 QUrl(api.baseUrl() + QStringLiteral("/api/v1/stream/m-1")));
+        shell.controller->navigation()->goBack();
+    }
+
+    // Clearing watch history clears the server's copy too: what this
+    // machine had and what a phone left on the server since this machine's
+    // last sync both go to zero there, a later sync brings neither back, and
+    // progress made after the clear syncs as before. A new token that
+    // matches the profile to another one there keeps that profile's history
+    // of titles this machine had none of; a title this machine cleared is
+    // cleared there too, by its newer zero row, as newer progress would be.
+    void clearingWatchHistoryClearsTheServersCopy()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998),
+                                api.movie(QStringLiteral("m-2"), QStringLiteral("Night Ferry"), 2003),
+                                api.movie(QStringLiteral("m-3"), QStringLiteral("Salt Road"), 2011)};
+        const QDateTime earlier = QDateTime::currentDateTimeUtc().addSecs(-3600);
+        const QString serverProfile = QStringLiteral("srv-main");
+        const auto onServer = [&api, &serverProfile](const QString &remoteId) {
+            return api.watch.value(serverProfile).value(remoteId);
+        };
+        api.watch[serverProfile].insert(QStringLiteral("m-1"),
+                                        progressEntry(QStringLiteral("m-1"), 1'200'000, earlier));
+        Shell shell;
+        QVERIFY(start(shell, api));
+        const auto resumeOf = [&shell](const QString &remoteId) {
+            const std::optional<MediaItem> item = shell.controller->library()->itemForId(idOf(remoteId));
+            return item ? item->resumePositionMs : qint64{-1};
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(resumeOf(QStringLiteral("m-1")), qint64{1'200'000}, 20'000);
+        QTRY_COMPARE(shell.controller->servers()->state(kServerId).status, QStringLiteral("online"));
+        api.watch[serverProfile].insert(
+            QStringLiteral("m-2"), progressEntry(QStringLiteral("m-2"), 900'000, earlier.addSecs(60)));
+
+        QSignalSpy cleared(shell.controller.get(), &ApplicationController::watchHistoryCleared);
+        shell.controller->clearWatchHistory();
+        QTRY_COMPARE(cleared.count(), 1);
+        QTRY_COMPARE(resumeOf(QStringLiteral("m-1")), qint64{0});
+        QTRY_COMPARE_WITH_TIMEOUT(onServer(QStringLiteral("m-1")).value(QStringLiteral("position_ms")).toInteger(),
+                                  0, 20'000);
+        QTRY_COMPARE_WITH_TIMEOUT(onServer(QStringLiteral("m-2")).value(QStringLiteral("position_ms")).toInteger(),
+                                  0, 20'000);
+        QVERIFY(!onServer(QStringLiteral("m-1")).value(QStringLiteral("watched")).toBool());
+
+        // Progress a phone makes after the clear arrives as before, and the
+        // reload that shows it shows m-1 still cleared: the sync brought
+        // nothing back.
+        api.watch[serverProfile].insert(
+            QStringLiteral("m-2"),
+            progressEntry(QStringLiteral("m-2"), 1'500'000, QDateTime::currentDateTimeUtc()));
+        shell.controller->syncMediaServers();
+        QTRY_COMPARE_WITH_TIMEOUT(resumeOf(QStringLiteral("m-2")), qint64{1'500'000}, 20'000);
+        QCOMPARE(resumeOf(QStringLiteral("m-1")), qint64{0});
+        QCOMPARE(onServer(QStringLiteral("m-1")).value(QStringLiteral("position_ms")).toInteger(), 0);
+
+        // Paired again, and the new token matches Main to another profile
+        // there, with history from before the clear. The whole catalog comes
+        // again with the new token.
+        const QString otherProfile = QStringLiteral("srv-main-2");
+        const auto onOther = [&api, &otherProfile](const QString &remoteId) {
+            return api.watch.value(otherProfile).value(remoteId).value(QStringLiteral("position_ms")).toInteger();
+        };
+        api.profiles = QJsonArray{QJsonObject{{QStringLiteral("id"), otherProfile},
+                                              {QStringLiteral("name"), QStringLiteral("Main")},
+                                              {QStringLiteral("maturity"), QStringLiteral("adult")},
+                                              {QStringLiteral("maturity_level"), 3}}};
+        api.watch[otherProfile].insert(QStringLiteral("m-1"),
+                                       progressEntry(QStringLiteral("m-1"), 3'000'000, earlier));
+        api.watch[otherProfile].insert(QStringLiteral("m-3"),
+                                       progressEntry(QStringLiteral("m-3"), 2'400'000, earlier));
+        api.token = QByteArrayLiteral("mq_a_second_token_for_this_device");
+        api.log.clear();
+        shell.controller->servers()->setToken(kServerId, QString::fromUtf8(api.token));
+        // m-3, which this machine had no progress on, keeps its place there
+        // and arrives here; m-1, which it cleared, is cleared there too.
+        QTRY_COMPARE_WITH_TIMEOUT(resumeOf(QStringLiteral("m-3")), qint64{2'400'000}, 20'000);
+        QTRY_COMPARE_WITH_TIMEOUT(onOther(QStringLiteral("m-1")), 0, 20'000);
+        QCOMPARE(onOther(QStringLiteral("m-3")), 2'400'000);
+        QCOMPARE(resumeOf(QStringLiteral("m-1")), qint64{0});
+        const QList<MockMediaApi::Logged> catalogs = api.requests(QStringLiteral("/api/v1/catalog"));
+        QVERIFY(!catalogs.isEmpty());
+        QVERIFY(catalogs.first().query.isEmpty());
+    }
+
+    // A server that is away when the history is cleared is cleared when it
+    // answers again, with what a phone left there that this machine never
+    // saw.
+    void aServerAwayAtTheClearIsClearedWhenItAnswers()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        const quint16 port = api.port();
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998),
+                                api.movie(QStringLiteral("m-2"), QStringLiteral("Night Ferry"), 2003)};
+        const QDateTime earlier = QDateTime::currentDateTimeUtc().addSecs(-3600);
+        const QString serverProfile = QStringLiteral("srv-main");
+        const auto onServer = [&api, &serverProfile](const QString &remoteId) {
+            return api.watch.value(serverProfile).value(remoteId);
+        };
+        api.watch[serverProfile].insert(QStringLiteral("m-1"),
+                                        progressEntry(QStringLiteral("m-1"), 1'200'000, earlier));
+        Shell shell;
+        QVERIFY(start(shell, api));
+        const auto resumeOf = [&shell](const QString &remoteId) {
+            const std::optional<MediaItem> item = shell.controller->library()->itemForId(idOf(remoteId));
+            return item ? item->resumePositionMs : qint64{-1};
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(resumeOf(QStringLiteral("m-1")), qint64{1'200'000}, 20'000);
+
+        api.stop();
+        shell.controller->syncMediaServers();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            shell.controller->servers()->unreachableNames().contains(QStringLiteral("Den")), 20'000);
+        api.watch[serverProfile].insert(
+            QStringLiteral("m-2"), progressEntry(QStringLiteral("m-2"), 900'000, earlier.addSecs(60)));
+        shell.controller->clearWatchHistory();
+        QTRY_COMPARE(resumeOf(QStringLiteral("m-1")), qint64{0});
+
+        QVERIFY(api.start(port));
+        shell.controller->syncMediaServers();
+        QTRY_COMPARE_WITH_TIMEOUT(onServer(QStringLiteral("m-1")).value(QStringLiteral("position_ms")).toInteger(),
+                                  0, 20'000);
+        QTRY_COMPARE_WITH_TIMEOUT(onServer(QStringLiteral("m-2")).value(QStringLiteral("position_ms")).toInteger(),
+                                  0, 20'000);
+        QTRY_VERIFY(shell.controller->servers()->unreachableNames().isEmpty());
+    }
+
+    // A server paired while it is switched off is paired at a clear made
+    // before it is switched on, so the clear reaches it then, with what a
+    // phone left there that this machine never saw.
+    void aServerPairedWhileSwitchedOffIsClearedWhenSwitchedOn()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998)};
+        const QString serverProfile = QStringLiteral("srv-main");
+        api.watch[serverProfile].insert(
+            QStringLiteral("m-1"),
+            progressEntry(QStringLiteral("m-1"), 1'200'000, QDateTime::currentDateTimeUtc().addSecs(-3600)));
+        Shell shell;
+        QVERIFY(start(shell, api, false));
+        RemoteServers *servers = shell.controller->servers();
+        // The app has read its library: the local film is listed.
+        QTRY_VERIFY_WITH_TIMEOUT(shell.controller->library()->rowCount() > 0, 20'000);
+        servers->setEnabled(kServerId, false);
+        servers->setToken(kServerId, QString::fromUtf8(api.token));
+        QTRY_COMPARE(servers->state(kServerId).status, QStringLiteral("disabled"));
+        QVERIFY(api.requests(QStringLiteral("/api/v1/catalog")).isEmpty());
+
+        QSignalSpy cleared(shell.controller.get(), &ApplicationController::watchHistoryCleared);
+        shell.controller->clearWatchHistory();
+        QVERIFY(cleared.wait());
+        servers->setEnabled(kServerId, true);
+        QTRY_COMPARE_WITH_TIMEOUT(api.watch.value(serverProfile)
+                                      .value(QStringLiteral("m-1"))
+                                      .value(QStringLiteral("position_ms"))
+                                      .toInteger(),
+                                  0, 20'000);
+        // Listed here as cleared too, once the library is read again.
+        QTRY_COMPARE_WITH_TIMEOUT(
+            [&shell] {
+                const std::optional<MediaItem> film =
+                    shell.controller->library()->itemForId(idOf(QStringLiteral("m-1")));
+                return film ? film->resumePositionMs : qint64{-1};
+            }(),
+            qint64{0}, 20'000);
+    }
+
+    // Switching a server off stops the sync under way. Paired again while off
+    // and covered by a clear, it gets the clear under its new token when it
+    // is switched on, with what a phone left there after the clear.
+    void aServerSwitchedOffMidSyncIsClearedUnderItsNewToken()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998),
+                                api.movie(QStringLiteral("m-2"), QStringLiteral("Night Ferry"), 2003)};
+        const QString serverProfile = QStringLiteral("srv-main");
+        const auto anHourAgo = [](const QString &remoteId, qint64 positionMs) {
+            return progressEntry(remoteId, positionMs, QDateTime::currentDateTimeUtc().addSecs(-3600));
+        };
+        const auto onServer = [&api, &serverProfile](const QString &remoteId) {
+            return api.watch.value(serverProfile).value(remoteId).value(QStringLiteral("position_ms")).toInteger();
+        };
+        const auto here = [](Shell &shell, const QString &remoteId) {
+            const std::optional<MediaItem> film = shell.controller->library()->itemForId(idOf(remoteId));
+            return film ? film->resumePositionMs : qint64{-1};
+        };
+        api.watch[serverProfile].insert(QStringLiteral("m-1"), anHourAgo(QStringLiteral("m-1"), 1'200'000));
+        // The first sync waits on its catalog.
+        api.hold = [](const server::HttpRequest &request) {
+            return request.path == QLatin1String("/api/v1/catalog");
+        };
+        Shell shell;
+        QVERIFY(start(shell, api));
+        RemoteServers *servers = shell.controller->servers();
+        QTRY_COMPARE_WITH_TIMEOUT(api.heldCount(), 1, 20'000);
+
+        // Switched off and paired again: the server still accepts the first
+        // token.
+        servers->setEnabled(kServerId, false);
+        api.formerTokens = {api.token};
+        api.token = QByteArrayLiteral("mq_a_second_token_for_this_device");
+        servers->setToken(kServerId, QString::fromUtf8(api.token));
+        QTRY_COMPARE(servers->state(kServerId).status, QStringLiteral("disabled"));
+        QSignalSpy cleared(shell.controller.get(), &ApplicationController::watchHistoryCleared);
+        shell.controller->clearWatchHistory();
+        QVERIFY(cleared.wait());
+
+        // The first sync gets its catalog now, and nothing follows it.
+        api.hold = {};
+        api.log.clear();
+        api.answerHeld();
+        QTest::qWait(500);
+        QCOMPARE(api.log.size(), 1);
+        // A phone that was away sends progress from before the clear.
+        api.watch[serverProfile].insert(QStringLiteral("m-2"), anHourAgo(QStringLiteral("m-2"), 900'000));
+
+        servers->setEnabled(kServerId, true);
+        QTRY_COMPARE_WITH_TIMEOUT(onServer(QStringLiteral("m-1")), 0, 20'000);
+        QTRY_COMPARE_WITH_TIMEOUT(onServer(QStringLiteral("m-2")), 0, 20'000);
+        QTRY_COMPARE_WITH_TIMEOUT(here(shell, QStringLiteral("m-1")), qint64{0}, 20'000);
+        QTRY_COMPARE_WITH_TIMEOUT(here(shell, QStringLiteral("m-2")), qint64{0}, 20'000);
+        // The new pairing was given the whole catalog.
+        const QList<MockMediaApi::Logged> catalogs = api.requests(QStringLiteral("/api/v1/catalog"));
+        QVERIFY(catalogs.size() >= 2);
+        QCOMPARE(catalogs.at(1).authorization, "Bearer " + api.token);
+        QVERIFY(catalogs.at(1).query.isEmpty());
+    }
+
+    // The server found a drive gone after this machine's last sync: it
+    // refuses the title's subtitle list the way it refuses its stream, so
+    // the player closes with the same notice, and the sync that follows
+    // marks the title, so the next Play is refused at once.
+    void aDriveLostSinceTheLastSyncClosesThePlayerWithTheNotice()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        QJsonObject film = api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998);
+        api.titles = QJsonArray{film};
+        Shell shell;
+        QVERIFY(start(shell, api));
+        QTRY_VERIFY_WITH_TIMEOUT(shell.hasTitle(idOf(QStringLiteral("m-1"))), 20'000);
+        QTRY_COMPARE(shell.controller->servers()->state(kServerId).status, QStringLiteral("online"));
+
+        film.insert(QStringLiteral("available"), false);
+        api.titles.replace(0, film);
+        ++api.cursor;
+        api.intercept = [](const server::HttpRequest &request) -> std::optional<server::HttpResponse> {
+            if (request.path.startsWith(QLatin1String("/api/v1/subtitles/"))
+                || request.path.startsWith(QLatin1String("/api/v1/stream/"))) {
+                return server::HttpResponse::json(
+                    503, QByteArrayLiteral(R"({"error":"source_unavailable","message":"offline"})"));
+            }
+            return std::nullopt;
+        };
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QCOMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+        QTRY_VERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+        QCOMPARE(shell.controller->errorTitle(), QStringLiteral("Title unavailable"));
+        QVERIFY(shell.controller->errorMessage().contains(QStringLiteral("Harbor Lights")));
+        QTRY_VERIFY_WITH_TIMEOUT(
+            !shell.controller->library()->itemForId(idOf(QStringLiteral("m-1")))->remoteAvailable, 20'000);
+        shell.controller->dismissError();
+
+        const qsizetype subtitlesAsked = api.requests(QStringLiteral("/api/v1/subtitles/m-1")).size();
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QCOMPARE(shell.controller->errorTitle(), QStringLiteral("Title unavailable"));
+        QVERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+        QTest::qWait(300);
+        QCOMPARE(api.requests(QStringLiteral("/api/v1/subtitles/m-1")).size(), subtitlesAsked);
+    }
+
+    // Play Something takes the first title it can open. A server's title is
+    // judged without touching a disk, so titles on a drive that is away do
+    // not use up the few tries a local library gets, however many come
+    // first. With nothing it can open, it plays nothing and says nothing.
+    void playSomethingPassesOverEveryServerTitleItCannotOpen()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        QJsonArray titles;
+        for (int index = 1; index <= 7; ++index) {
+            QJsonObject film = api.movie(QStringLiteral("m-%1").arg(index),
+                                         QStringLiteral("Away %1").arg(index), 1990 + index);
+            film.insert(QStringLiteral("available"), false);
+            titles.append(film);
+        }
+        api.titles = titles;
+        Shell shell;
+        QVERIFY(start(shell, api));
+        QTRY_VERIFY_WITH_TIMEOUT(shell.hasTitle(idOf(QStringLiteral("m-7"))), 20'000);
+        QTRY_COMPARE(shell.controller->servers()->state(kServerId).status, QStringLiteral("online"));
+
+        HomeRowsModel *rows = shell.controller->homeRows();
+        QString local;
+        for (const QString &id : rows->playSomethingCandidates()) {
+            if (!id.startsWith(QLatin1String("r:"))) {
+                local = id;
+            }
+        }
+        QVERIFY(!local.isEmpty());
+        QString salt;
+        for (int index = 0; index < 500 && salt.isEmpty(); ++index) {
+            const QString candidate = QStringLiteral("salt-%1").arg(index);
+            rows->setPlaySomethingSaltForTest([candidate] { return candidate; });
+            if (rows->playSomethingCandidates().indexOf(local) >= 5) {
+                salt = candidate;
+            }
+        }
+        QVERIFY(!salt.isEmpty());
+        shell.controller->playSomething();
+        QTRY_COMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+        QCOMPARE(shell.controller->player()->mediaId(), local);
+        shell.controller->navigation()->goHome();
+        QTRY_VERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+
+        QVERIFY(QFile::remove(shell.library.path()
+                              + QStringLiteral("/Local Film (2001)/Local Film (2001).mkv")));
+        shell.controller->dismissError();
+        shell.controller->playSomething();
+        QTest::qWait(300);
+        QVERIFY(shell.controller->navigation()->route() != NavigationController::Route::Player);
+        QVERIFY(!shell.controller->hasError());
+        QVERIFY(api.requests(QStringLiteral("/api/v1/subtitles/m-1")).isEmpty());
+    }
+
+    // A Tape Machine says only of its whole library that it cannot read it,
+    // and a delta in which no title changed lists none: the flag alone takes
+    // every title of it out of play and brings them back, here and on Home.
+    void aTapeMachineLibraryThatGoesAndComesBackChangesWhatPlays()
+    {
+        MockMediaApi api;
+        api.tapeMachine = true;
+        QVERIFY(api.start());
+        api.titles = QJsonArray{api.movie(QStringLiteral("m-1"), QStringLiteral("Harbor Lights"), 1998)};
+        Shell shell;
+        QVERIFY(start(shell, api));
+        QTRY_VERIFY_WITH_TIMEOUT(shell.hasTitle(idOf(QStringLiteral("m-1"))), 20'000);
+        QTRY_COMPARE(shell.controller->servers()->state(kServerId).status, QStringLiteral("online"));
+        const auto playable = [&shell] {
+            return shell.controller->library()->itemForId(idOf(QStringLiteral("m-1")))->remoteAvailable;
+        };
+        QVERIFY(playable());
+        const auto onlyDeltas = [&api](int cursor) {
+            const QList<MockMediaApi::Logged> asked = api.requests(QStringLiteral("/api/v1/catalog"));
+            return !asked.isEmpty()
+                && std::all_of(asked.cbegin(), asked.cend(), [cursor](const MockMediaApi::Logged &request) {
+                       return request.query == QStringLiteral("cursor=%1").arg(cursor);
+                   });
+        };
+
+        api.deltaTitles = QJsonArray{};
+        api.log.clear();
+        api.libraryAvailable = false;
+        ++api.cursor;
+        shell.controller->syncMediaServers();
+        QTRY_VERIFY_WITH_TIMEOUT(!playable(), 20'000);
+        QVERIFY(onlyDeltas(api.cursor - 1));
+        QTRY_COMPARE(shell.controller->serversWithOfflineDrives(), QStringList{QStringLiteral("Den")});
+        QTRY_VERIFY(shell.find("homeLibraryNotice")->isVisible());
+
+        api.log.clear();
+        api.libraryAvailable = true;
+        ++api.cursor;
+        shell.controller->syncMediaServers();
+        QTRY_VERIFY_WITH_TIMEOUT(playable(), 20'000);
+        QVERIFY(onlyDeltas(api.cursor - 1));
+        QTRY_VERIFY(shell.controller->serversWithOfflineDrives().isEmpty());
+        QTRY_VERIFY(!shell.find("homeLibraryNotice")->isVisible());
+        shell.controller->playMediaId(idOf(QStringLiteral("m-1")));
+        QCOMPARE(shell.controller->navigation()->route(), NavigationController::Route::Player);
+    }
+
+    // Home's notice gives each kind of trouble its own heading and advice, so
+    // a server whose drive is offline is never listed as unreachable, nor as
+    // a missing folder.
+    void theNoticeGivesEachKindOfTroubleItsOwnHeading()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        Shell shell;
+        QVERIFY(start(shell, api));
+        QQmlComponent component(shell.engine.get());
+        component.setData(QByteArrayLiteral("import QtQuick\nimport Marquee\n"
+                                            "LibraryNotice {\n"
+                                            "    roots: [\"/home/alex/Videos/Movies\"]\n"
+                                            "    servers: [\"Attic\"]\n"
+                                            "    drives: [\"Den\", \"Loft\", \"Porch\", \"Shed\"]\n"
+                                            "}\n"),
+                          QUrl(QStringLiteral("qrc:/library-notice-probe.qml")));
+        QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+        const std::unique_ptr<QObject> notice(component.create());
+        QVERIFY(notice != nullptr);
+        const QStringList expected{
+            QStringLiteral("Library folder not available"),
+            QStringLiteral("/home/alex/Videos/Movies"),
+            QStringLiteral("Plug the drive in and rescan in Settings, or change the library folders in Settings."),
+            QStringLiteral("Media server unreachable"),
+            QStringLiteral("Attic"),
+            QStringLiteral("Its titles and your progress are kept, and play again when it answers. "
+                           "Check the server or the network in Settings."),
+            QStringLiteral("4 media servers have a drive offline"),
+            QStringLiteral("Den"),
+            QStringLiteral("Loft"),
+            QStringLiteral("Porch"),
+            QStringLiteral("and 1 more"),
+            QStringLiteral("The titles on those drives and your progress are kept, and play again once the "
+                           "servers can read them.")};
+        QCOMPARE(notice->property("text").toString().split(QLatin1Char('\n')), expected);
+
+        // One kind alone reads as it always has.
+        notice->setProperty("roots", QStringList());
+        notice->setProperty("drives", QStringList());
+        QCOMPARE(notice->property("text").toString(),
+                 QStringLiteral("Media server unreachable\nAttic\nIts titles and your progress are kept, and "
+                                "play again when it answers. Check the server or the network in Settings."));
     }
 
     // A Kids profile sees only what both the server and the local rule allow,

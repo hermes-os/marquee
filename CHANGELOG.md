@@ -6,6 +6,38 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- A media server's title on a drive that the server cannot read stays listed,
+  and Home names the server. Play says at once that the drive is offline, and
+  so does Next Episode when it comes to such a title; Play Something picks
+  another title. A Tape Machine that cannot read its library is treated the
+  same way for all its titles. When a drive goes away between syncs, the
+  player closes with the same notice. The titles play again once the server
+  reads the drive. The first sync after this update fetches each server's
+  catalog whole, so titles that went offline before it are marked too.
+- Clearing watch history clears it on paired media servers too, and through
+  them on the phones, tablets and TVs that use them; a server that is switched
+  off or away gets the clear when it next syncs. Settings says so while a
+  server is paired. Progress from before the clear that a device sends later
+  does not bring it back, and progress made after the clear syncs as before.
+  A server added after the clear, or paired for the first time after it,
+  keeps the history it has. In the web app, an episode marked unwatched or
+  cleared no longer decides a show's next episode. When `marquee-server`
+  shares the desktop app's data root, update and restart it with the app.
+- Pairing a media server again, with a new code or token, fetches its whole
+  catalog, so every title the new pairing can see appears, not only the ones
+  that changed since the last sync.
+- Switching a media server off stops a sync of it that is under way, and the
+  one waiting behind it, instead of letting them finish.
+- A media server that sends an interactive film's story map too large, cut
+  off or too slowly no longer reads as unreachable, which refused Play for
+  all its titles until the next sync, or at every sync for a server that
+  lists the film each time. Play is still refused for a server that went
+  away while sending it.
+- A media server address that answers with a redirect, such as a tunnel whose
+  sign-in has expired or a proxy that sends `http://` to `https://`, reads as
+  an error in Settings, which says that the address redirects elsewhere, and
+  Play refuses its titles. It read online and let Play through to a stream
+  that might not open, and its connection test gave only the status code.
 - Marquee's app icon is the film-strip M everywhere, not only on the Mac: the
   web app's browser tab, its phone home-screen and install icons (Android's
   maskable icon keeps the whole M inside the round mask, and the iPhone icon

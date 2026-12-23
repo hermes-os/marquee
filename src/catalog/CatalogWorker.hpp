@@ -54,8 +54,10 @@ public slots:
 
     /// `LibraryState.swift:933-939`: forgets `profileId`'s watch progress and
     /// publishes its projection again so every surface drops its resume
-    /// points. Other profiles keep theirs.
-    void clearWatchHistory(const QString &profileId);
+    /// points. Other profiles keep theirs. `serverTokens` are the media
+    /// servers paired now (`CatalogStore::clearWatchHistory`).
+    void clearWatchHistory(const QString &profileId,
+                           const QHash<QString, QByteArray> &serverTokens);
 
     /// Removes every progress row of a profile that no longer exists.
     void deleteProfileProgress(const QString &profileId);
@@ -67,10 +69,11 @@ public slots:
     /// request in flight.
     void metadataSwitchChanged(bool enabled);
 
-    /// Syncs every endpoint with the catalog (`RemoteSync`), matching
-    /// `profiles` to the servers' profiles for watch state. Returns at once;
-    /// each server answers with `remoteSyncFinished`, and a projection is
-    /// published again whenever a server's rows changed.
+    /// Syncs every endpoint with the catalog (`RemoteSync::syncServers`),
+    /// matching `profiles` to the servers' profiles for watch state, and
+    /// stops the syncs of every server left out. Returns at once; each server
+    /// answers with `remoteSyncFinished`, and a projection is published
+    /// again whenever a server's rows changed.
     void syncRemote(const QVector<RemoteEndpoint> &endpoints,
                     const QVector<LocalProfileRef> &profiles);
     /// The viewer removed a media server: its titles, their progress, its

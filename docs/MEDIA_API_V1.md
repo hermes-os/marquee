@@ -37,6 +37,10 @@ marquee-server --library /home/alex/Videos/Movies --tv-library /home/alex/Videos
 
 The server shares the desktop app's catalog, profiles and watch progress when
 it uses the same data root, so progress made on a phone shows on the TV.
+Update and restart the server with the desktop app. A server older than the
+catalog does not start on it, and one left running from before an update
+merges progress by its older rules, so a device could bring back a cleared
+watch history.
 
 The server speaks plain HTTP. Over the internet, put it behind something that
 terminates TLS (an HTTPS tunnel or a reverse proxy) or reach it over a private
@@ -168,8 +172,12 @@ of show name, season and episode, `s-` + a hash of the show name. Two servers
 with the same library agree on every id.
 
 `available: false` means the title's library root is offline right now; it
-stays in the catalog and its progress is kept. `unavailable_sources` counts the
-offline roots. While the first scan runs the catalog answers
+stays in the catalog and its progress is kept. Its stream, subtitles and
+sidecar artwork answer `503 source_unavailable`, so a client lists the title
+without offering to play it. `unavailable_sources` counts the offline roots.
+Tape Machine sends no `available`. Its catalog's `library_available: false`
+means it cannot read its library, and the desktop app treats every title of
+that server as unavailable until it reads `true` again. While the first scan runs the catalog answers
 `503 library_loading` with `Retry-After`.
 
 ### `GET /api/v1/artwork/{id}/{kind}`
@@ -271,7 +279,11 @@ per profile.
               "watched": false, "updated_at": "2026-12-15T07:41:08.120Z"}]}
 ```
 
-With `since`, only entries updated after that time.
+With `since`, only entries whose `updated_at` is after that time.
+`updated_at` is the writer's own time, so progress that a device sends late
+(it was offline) can be stamped before a `since` that a client has already
+used. A client that pulls with `since` therefore pulls the whole state now and
+then. The desktop app and the web app always pull the whole state.
 
 ### `PUT /api/v1/profiles/{profileId}/watch-state`
 
@@ -280,8 +292,15 @@ at most 1000.
 
 Each entry merges by `updated_at`: the newer write wins and the stored time is
 the entry's own, so sending the same entries twice, or in any order, ends in the
-same state. An `updated_at` in the future counts as now. The desktop player's
-rules apply:
+same state. An `updated_at` in the future counts as now. An entry at position 0
+that is not watched is no progress: no resume point, and not in Continue
+Watching. Mark Unwatched sends one, and so does a cleared watch history.
+
+A desktop app that shares the server's data root may have cleared the
+profile's watch history. An entry stamped before that clear is stored as the
+clear itself: position 0, not watched, at the clear's time. It is `applied`
+when that changes what is stored and `stale` when the clear is stored already,
+and `entries` shows what is stored. The desktop player's rules apply:
 
 - A title is watched at 90 % or inside its last five minutes (`watched: true`
   also marks it); a watched title resumes from the start.

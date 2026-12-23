@@ -196,6 +196,10 @@ ApplicationController::ApplicationController(QObject *parent)
             &ApplicationController::syncMediaServers);
     connect(&m_servers, &RemoteServers::serverRemoved, this,
             &ApplicationController::remoteServerForgetRequested);
+    connect(&m_servers, &RemoteServers::statusChanged, this,
+            &ApplicationController::updateServersWithOfflineDrives);
+    connect(&m_servers, &RemoteServers::serversChanged, this,
+            &ApplicationController::updateServersWithOfflineDrives);
     connect(&m_cloud, &CloudLibrary::ingestFinished, this,
             &ApplicationController::syncMediaServers);
     // The cloud library is gone for a Kids profile, whatever the server says.
@@ -463,10 +467,9 @@ void ApplicationController::syncMediaServers()
     if (m_catalogThread == nullptr || !m_catalogThread->isRunning()) {
         return;
     }
+    // Sent even when it is empty: a server left out, switched off say, is
+    // forgotten, so nothing still runs under the token it had.
     const QVector<RemoteEndpoint> endpoints = m_servers.endpoints();
-    if (endpoints.isEmpty()) {
-        return;
-    }
     QVector<LocalProfileRef> profiles;
     if (m_profiles.storageError().isEmpty()) {
         for (const Profile &profile : m_profiles.profiles()) {
@@ -518,6 +521,38 @@ void ApplicationController::publishProjection()
     // only what Movies and TV Shows hold for it.
     const ShellDrivesHome shell(m_shellDrivesHome);
     m_homeRows.replaceItems(visible);
+
+    m_serversWithOfflineTitles.clear();
+    for (const MediaItem &item : std::as_const(visible)) {
+        if (item.isRemote() && !item.remoteAvailable) {
+            m_serversWithOfflineTitles.insert(item.remoteServerId);
+        }
+    }
+    updateServersWithOfflineDrives();
+}
+
+void ApplicationController::updateServersWithOfflineDrives()
+{
+    QStringList names;
+    for (const QString &serverId : std::as_const(m_serversWithOfflineTitles)) {
+        // Play refuses every title of a server that is not reachable, drive
+        // or not: an unreachable one has its own line in the notice, and
+        // one that answered with an error has none (issues.md).
+        if (const ServerConfig *server = m_servers.config(serverId);
+            server != nullptr && m_servers.reachable(serverId)) {
+            names.push_back(server->name);
+        }
+    }
+    names.sort(Qt::CaseInsensitive);
+    if (names != m_serversWithOfflineDrives) {
+        m_serversWithOfflineDrives = names;
+        emit serversWithOfflineDrivesChanged();
+    }
+}
+
+QStringList ApplicationController::serversWithOfflineDrives() const
+{
+    return m_serversWithOfflineDrives;
 }
 
 bool ApplicationController::setUnavailableRoots(const QStringList &paths, QSet<QString> rootIds)
@@ -664,7 +699,12 @@ void ApplicationController::clearWatchHistory()
     }
     // Where the profile stood in a branching film is watch history too.
     m_stories.removeProfile(m_activeProfile->id);
-    emit watchHistoryClearRequested(m_activeProfile->id);
+    // It reaches every server paired now, switched on or not.
+    emit watchHistoryClearRequested(m_activeProfile->id, m_servers.tokens());
+    // The media servers hear of it now: the sync runs on the catalog thread
+    // after the clear, takes what each server holds from before it as
+    // cleared, and sends every row back.
+    syncMediaServers();
 }
 
 ProfileStore *ApplicationController::profiles()
@@ -1153,6 +1193,15 @@ void ApplicationController::playRemote(const MediaItem &item, bool fromStart)
                        .arg(server->name, item.title));
         return;
     }
+    if (!item.remoteAvailable) {
+        // The server lists a title of a drive that is away and answers its
+        // stream with an error, so nothing is asked of it either. A sync
+        // learns whether the drive is back, so the next Play need not wait
+        // for the timer.
+        raiseDriveUnavailable(item.title, server->name);
+        syncMediaServers();
+        return;
+    }
     const QUrl streamUrl = remote::apiUrl(server->baseUrl,
                                           QStringLiteral("stream/") + remote::segment(item.remoteId));
     const QByteArray token = m_servers.token(item.remoteServerId);
@@ -1179,8 +1228,22 @@ void ApplicationController::playRemote(const MediaItem &item, bool fromStart)
                                                                  + remote::segment(remoteId)),
                                  .token = token,
                                  .timeoutMs = 8'000},
-                 [streamUrl, base, remoteId](const remote::Reply &reply) {
+                 [this, streamUrl, base, remoteId, mediaId = item.id, title = item.title,
+                  serverName = server->name](const remote::Reply &reply) {
                      if (!reply.ok()) {
+                         // The server found the drive gone after this
+                         // machine's last sync: it refuses the stream the
+                         // same way, so the player is closed with the
+                         // notice instead of failing, and a sync catches up.
+                         if (reply.status == 503
+                             && remote::errorCode(reply.body) == QLatin1String("source_unavailable")) {
+                             if (m_player.mediaId() == mediaId
+                                 && m_navigation.route() == NavigationController::Route::Player) {
+                                 m_navigation.goBack();
+                                 raiseDriveUnavailable(title, serverName);
+                             }
+                             syncMediaServers();
+                         }
                          return;
                      }
                      QVector<stream_access::Subtitle> subtitles;
@@ -1197,10 +1260,18 @@ void ApplicationController::playRemote(const MediaItem &item, bool fromStart)
                  });
 }
 
+void ApplicationController::raiseDriveUnavailable(const QString &title, const QString &serverName)
+{
+    raiseError(QStringLiteral("Title unavailable"),
+               QStringLiteral("%1 is on a drive %2 cannot read right now. It plays when the "
+                              "drive is back, from where you left it.")
+                   .arg(title, serverName));
+}
+
 bool ApplicationController::canOpen(const MediaItem &item) const
 {
     if (item.isRemote()) {
-        return m_servers.reachable(item.remoteServerId);
+        return item.remoteAvailable && m_servers.reachable(item.remoteServerId);
     }
     const PlayableFileCheck readable =
         m_playableFileCheck ? m_playableFileCheck : PlayableFileCheck(isPlayableFile);
@@ -1254,6 +1325,10 @@ void ApplicationController::playSomething()
     // hold those titles, so they are not candidates; the test below is the
     // last guard should one reach here. The first few candidates on reachable
     // roots are tried, which bounds the stats on the roots left.
+    //
+    // A media server's title is judged by what the last sync learned of the
+    // server and the title's drive, which touches no disk, so it never counts
+    // toward that bound.
     constexpr int kMaxCandidatesTried = 5;
     const QStringList candidates = m_homeRows.playSomethingCandidates();
     int tried = 0;
@@ -1265,7 +1340,9 @@ void ApplicationController::playSomething()
         if (!item || m_unavailableRootIds.contains(item->libraryRootId)) {
             continue;
         }
-        ++tried;
+        if (!item->isRemote()) {
+            ++tried;
+        }
         if (canOpen(*item)) {
             playMediaId(item->id);
             return;
@@ -1304,8 +1381,9 @@ bool ApplicationController::playNextEpisode(const QString &mediaId)
         return false;
     }
     if (next->isRemote()) {
-        // playMediaId says why, when the server is away.
-        if (!m_servers.reachable(next->remoteServerId)) {
+        // playMediaId says why, when the server or the episode's drive is
+        // away.
+        if (!canOpen(*next)) {
             playMediaId(nextId);
             return false;
         }

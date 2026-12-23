@@ -9,6 +9,7 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <optional>
 
 #include "support/Logging.hpp"
 
@@ -132,12 +133,24 @@ QByteArray ServerStore::token(const QString &id) const
 
 bool ServerStore::setToken(const QString &id, const QByteArray &token)
 {
+    // A token that could not be saved is not used: the next start would not
+    // have it, and the catalog's record of the server follows the token in use.
+    const std::optional<QByteArray> before =
+        m_tokens.contains(id) ? std::optional<QByteArray>(m_tokens.value(id)) : std::nullopt;
     if (token.isEmpty()) {
         m_tokens.remove(id);
     } else {
         m_tokens.insert(id, token);
     }
-    return saveTokens();
+    if (saveTokens()) {
+        return true;
+    }
+    if (before) {
+        m_tokens.insert(id, *before);
+    } else {
+        m_tokens.remove(id);
+    }
+    return false;
 }
 
 bool ServerStore::saveServers()

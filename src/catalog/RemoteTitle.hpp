@@ -45,6 +45,9 @@ struct RemoteTitle
     /// 0 Kids .. 3 Adult as the server classified it; -1 when it named none.
     int maturityLevel{-1};
     bool directPlay{true};
+    /// False while the server cannot read the title's file (its drive is
+    /// away); the title stays in the catalog and plays again once it is back.
+    bool available{true};
     bool story{false};
     bool hasPoster{false};
     bool hasFanart{false};

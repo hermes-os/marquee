@@ -22,6 +22,7 @@
 #include <QTcpSocket>
 #include <QUrlQuery>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -43,6 +44,9 @@ public:
     };
 
     QByteArray token{"mq_test_token_4c1b7e2a9d"};
+    // Tokens accepted besides `token`: pairing a device again adds a device
+    // on `marquee-server` and leaves the token it had working.
+    QList<QByteArray> formerTokens;
     QString pairingCode{QStringLiteral("482913")};
     bool tapeMachine{false};
     bool cloudLibrary{false};
@@ -50,6 +54,9 @@ public:
     QString name{QStringLiteral("Test Server")};
     // Titles in the server's own JSON.
     QJsonArray titles;
+    // The titles a delta lists, when set: those changed since the cursor
+    // sent. Unset, a delta lists every title.
+    std::optional<QJsonArray> deltaTitles;
     QStringList removed;
     int cursor{1};
     QJsonArray profiles;
@@ -286,7 +293,12 @@ private:
                                          {QStringLiteral("device_id"), QStringLiteral("d-1")}});
         }
 
-        if (!server::constantTimeEquals(request.header("authorization"), "Bearer " + token)) {
+        const QByteArray authorization = request.header("authorization");
+        if (std::none_of(formerTokens.cbegin(), formerTokens.cend(),
+                         [&authorization](const QByteArray &former) {
+                             return server::constantTimeEquals(authorization, "Bearer " + former);
+                         })
+            && !server::constantTimeEquals(authorization, "Bearer " + token)) {
             return error(401, QStringLiteral("unauthorized"), QStringLiteral("Pair first."));
         }
 
@@ -313,7 +325,7 @@ private:
             const bool delta = !asked.isEmpty() && asked == QString::number(cursor - 1);
             QJsonObject object{{QStringLiteral("cursor"), QString::number(cursor)},
                                {QStringLiteral("full"), !delta},
-                               {QStringLiteral("titles"), titles},
+                               {QStringLiteral("titles"), delta && deltaTitles ? *deltaTitles : titles},
                                {QStringLiteral("removed"),
                                 delta ? QJsonArray::fromStringList(removed) : QJsonArray()}};
             if (tapeMachine) {

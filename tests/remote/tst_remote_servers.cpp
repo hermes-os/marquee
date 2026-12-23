@@ -1,5 +1,6 @@
 #include <QtTest>
 
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -209,6 +210,79 @@ private slots:
         QVERIFY(m_servers->reachable(id));
     }
 
+    // A token that cannot be saved is not used: the server keeps the one it
+    // has, and syncs go on with it until the new one is saved.
+    void aTokenThatCannotBeSavedIsNotUsed()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        const QString id = m_servers->addServer(api.baseUrl());
+        m_servers->setToken(id, QString::fromUtf8(api.token));
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+
+        // A folder where the file goes: no save succeeds, as root or not.
+        QVERIFY(QFile::remove(tokensFile()));
+        QVERIFY(QDir().mkpath(tokensFile() + QStringLiteral("/in-the-way")));
+        const QByteArray second("mq_a_second_token_for_this_device");
+        m_servers->setToken(id, QString::fromUtf8(second));
+        QVERIFY(m_servers->message().contains(QStringLiteral("server-tokens.json")));
+        QCOMPARE(m_store->token(id), api.token);
+        QCOMPARE(m_servers->endpoints().size(), 1);
+        QCOMPARE(m_servers->endpoints().constFirst().token, api.token);
+
+        QVERIFY(QDir(tokensFile()).removeRecursively());
+        m_servers->setToken(id, QString::fromUtf8(second));
+        QCOMPARE(m_store->token(id), second);
+        QCOMPARE(m_servers->endpoints().constFirst().token, second);
+        QVERIFY(fileBytes(tokensFile()).contains(second));
+    }
+
+    // A server that answered 401 is not counted as paired, whatever it shows
+    // after (unreachable, a redirect, switched off), until it accepts this
+    // device again or is given a new token.
+    void aRefusalLastsUntilTheServerAcceptsThisDeviceAgain()
+    {
+        MockMediaApi api;
+        QVERIFY(api.start());
+        const QString id = m_servers->addServer(api.baseUrl());
+        m_servers->setToken(id, QString::fromUtf8(api.token));
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+        QVERIFY(m_servers->anyPaired());
+
+        m_servers->applySyncResult(id, {{QStringLiteral("reachable"), true},
+                                        {QStringLiteral("status"), 401}});
+        QCOMPARE(status(id), QStringLiteral("unpaired"));
+        QVERIFY(!m_servers->anyPaired());
+        // A redirect is an error, as a test reads it, and accepts nothing.
+        m_servers->applySyncResult(id, {{QStringLiteral("reachable"), true},
+                                        {QStringLiteral("status"), 302}});
+        QCOMPARE(status(id), QStringLiteral("error"));
+        QVERIFY(!m_servers->anyPaired());
+        m_servers->applySyncResult(id, {{QStringLiteral("reachable"), false},
+                                        {QStringLiteral("status"), 0}});
+        QCOMPARE(status(id), QStringLiteral("unreachable"));
+        QVERIFY(!m_servers->anyPaired());
+        m_servers->setEnabled(id, false);
+        QCOMPARE(status(id), QStringLiteral("disabled"));
+        QVERIFY(!m_servers->anyPaired());
+
+        // Switched on, the check finds the token accepted after all.
+        m_servers->setEnabled(id, true);
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+        QVERIFY(m_servers->anyPaired());
+
+        // A token saved after a refusal has not been refused, before the
+        // server answers it as after.
+        m_servers->applySyncResult(id, {{QStringLiteral("reachable"), true},
+                                        {QStringLiteral("status"), 401}});
+        QVERIFY(!m_servers->anyPaired());
+        m_servers->setToken(id, QString::fromUtf8(api.token));
+        QCOMPARE(status(id), QStringLiteral("checking"));
+        QVERIFY(m_servers->anyPaired());
+        QTRY_COMPARE(status(id), QStringLiteral("online"));
+        QVERIFY(m_servers->anyPaired());
+    }
+
     void switchesOffAndRemoves()
     {
         MockMediaApi api;
@@ -221,6 +295,8 @@ private slots:
         QVERIFY(m_servers->endpoints().isEmpty());
         QVERIFY(m_servers->enabledIds().isEmpty());
         QVERIFY(!m_servers->reachable(id));
+        // Switched off, it is still paired: a clear of watch history reaches it.
+        QCOMPARE(m_servers->tokens(), (QHash<QString, QByteArray>{{id, api.token}}));
         m_servers->setEnabled(id, true);
         QTRY_COMPARE(status(id), QStringLiteral("online"));
 
@@ -229,6 +305,7 @@ private slots:
         QCOMPARE(removed.count(), 1);
         QCOMPARE(m_servers->rowCount(), 0);
         QVERIFY(m_store->token(id).isEmpty());
+        QVERIFY(m_servers->tokens().isEmpty());
         QVERIFY(!fileBytes(tokensFile()).contains(api.token));
         // The server hears that this device is gone.
         QTRY_COMPARE(api.requests(QStringLiteral("/api/v1/devices/self")).size(), 1);

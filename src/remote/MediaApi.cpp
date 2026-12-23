@@ -166,6 +166,7 @@ RemoteTitle parseTitle(const QJsonObject &object)
     title.maturityLevel = maturityLevel(object.value(QLatin1String("maturity_level")),
                                         object.value(QLatin1String("maturity")));
     title.directPlay = object.value(QLatin1String("direct_play")).toBool(true);
+    title.available = object.value(QLatin1String("available")).toBool(true);
     title.story = object.value(QLatin1String("story")).toBool();
     const QJsonObject artwork = object.value(QLatin1String("artwork")).toObject();
     title.hasPoster = artwork.value(QLatin1String("poster")).toBool();
@@ -430,6 +431,11 @@ QString errorMessage(const QByteArray &body, int status)
     }
     if (!message.isEmpty()) {
         return message;
+    }
+    if (status >= 300 && status < 400) {
+        return QStringLiteral("The address redirects elsewhere (%1), and Marquee does not follow it. "
+                              "Check the server's address, and any sign-in in front of it.")
+            .arg(status);
     }
     switch (status) {
     case 401:

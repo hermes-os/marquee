@@ -36,6 +36,11 @@ FocusScope {
     // folder, their titles stay on every surface (their artwork is cached on
     // this machine), so the notice only says why playing them waits.
     property var unreachableServers: appController.servers.unreachableNames
+    // The media servers that read as reachable but cannot read one of their
+    // drives (`ApplicationController::serversWithOfflineDrives`): that
+    // drive's titles stay listed too, and the notice says why they do not
+    // play.
+    property var serversWithOfflineDrives: appController.serversWithOfflineDrives
 
     // HomeDetailView.swift:191 and :385-386 count the projection itself rather
     // than any composed row.
@@ -62,7 +67,8 @@ FocusScope {
     // missing and something else is left to show. An empty Home puts the same
     // notice in its empty state instead.
     readonly property bool hasNotice: root.hasContent
-        && (root.unavailableRoots.length > 0 || root.unreachableServers.length > 0)
+        && (root.unavailableRoots.length > 0 || root.unreachableServers.length > 0
+            || root.serversWithOfflineDrives.length > 0)
     readonly property real noticeBlock: root.hasNotice
         ? libraryNotice.height + Theme.scaled(12, 20, root.leanBack)
         : 0
@@ -163,6 +169,7 @@ FocusScope {
                 visible: root.hasNotice
                 roots: root.unavailableRoots
                 servers: root.unreachableServers
+                drives: root.serversWithOfflineDrives
                 leanBack: root.leanBack
             }
 
@@ -814,9 +821,11 @@ FocusScope {
             objectName: "libraryEmptyNotice"
             width: parent.width
             visible: root.unavailableRoots.length > 0 || root.unreachableServers.length > 0
+                || root.serversWithOfflineDrives.length > 0
             height: visible ? implicitHeight : 0
             roots: root.unavailableRoots
             servers: root.unreachableServers
+            drives: root.serversWithOfflineDrives
             leanBack: root.leanBack
         }
     }

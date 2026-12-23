@@ -16,37 +16,64 @@ Rectangle {
     // The media servers (by name) the last sync could not reach. Their
     // titles stay listed; the notice says why they do not play.
     property var servers: []
+    // The media servers (by name) that read as reachable but cannot read a
+    // drive of theirs (`ApplicationController::serversWithOfflineDrives`).
+    // That drive's titles stay listed too.
+    property var drives: []
     property bool leanBack: false
 
-    readonly property var entries: root.roots.concat(root.servers)
-    // How many folders are named before the rest are counted.
+    // How many names a part lists before the rest are counted.
     readonly property int listedLimit: 3
-    readonly property var listed: root.entries.slice(0, root.listedLimit)
-    readonly property int more: Math.max(0, root.entries.length - root.listedLimit)
-
-    readonly property string title: root.roots.length === 0
-        ? (root.servers.length === 1
-           ? qsTr("Media server unreachable")
-           : qsTr("%1 media servers unreachable").arg(root.servers.length))
-        : (root.roots.length === 1
-           ? qsTr("Library folder not available")
-           : qsTr("%1 library folders not available").arg(root.roots.length))
-    readonly property string folderHint:
-        qsTr("Plug the drive in and rescan in Settings, or change the library folders in Settings.")
-    readonly property string serverHint:
-        qsTr("Its titles and your progress are kept, and play again when it answers. Check the server or the network in Settings.")
-    readonly property string hint: root.roots.length > 0 && root.servers.length > 0
-        ? root.folderHint + " " + root.serverHint
-        : (root.roots.length > 0 ? root.folderHint : root.serverHint)
-    // The whole notice as one string, for assistive technology and for tests.
-    readonly property string text: {
-        const lines = [root.title].concat(root.listed)
-        if (root.more > 0) {
-            lines.push(qsTr("and %1 more").arg(root.more))
+    // One part per kind of trouble, each with its own heading, names and
+    // advice, so a name is never read under another kind's heading.
+    readonly property var sections: {
+        const parts = []
+        if (root.roots.length > 0) {
+            parts.push({
+                glyph: "externaldrive",
+                names: root.roots,
+                title: root.roots.length === 1
+                    ? qsTr("Library folder not available")
+                    : qsTr("%1 library folders not available").arg(root.roots.length),
+                hint: qsTr("Plug the drive in and rescan in Settings, or change the library folders in Settings.")
+            })
         }
-        lines.push(root.hint)
-        return lines.join("\n")
+        if (root.servers.length > 0) {
+            parts.push({
+                glyph: "network",
+                names: root.servers,
+                title: root.servers.length === 1
+                    ? qsTr("Media server unreachable")
+                    : qsTr("%1 media servers unreachable").arg(root.servers.length),
+                hint: qsTr("Its titles and your progress are kept, and play again when it answers. Check the server or the network in Settings.")
+            })
+        }
+        if (root.drives.length > 0) {
+            parts.push({
+                glyph: "externaldrive",
+                names: root.drives,
+                title: root.drives.length === 1
+                    ? qsTr("A media server drive is offline")
+                    : qsTr("%1 media servers have a drive offline").arg(root.drives.length),
+                hint: root.drives.length === 1
+                    ? qsTr("The titles on that drive and your progress are kept, and play again once the server can read it.")
+                    : qsTr("The titles on those drives and your progress are kept, and play again once the servers can read them.")
+            })
+        }
+        return parts.map(part => Object.assign(part, {
+            listed: part.names.slice(0, root.listedLimit),
+            more: Math.max(0, part.names.length - root.listedLimit)
+        }))
     }
+    // The whole notice as one string, for assistive technology and for tests.
+    readonly property string text: root.sections.map(part => {
+        const lines = [part.title].concat(part.listed)
+        if (part.more > 0) {
+            lines.push(qsTr("and %1 more").arg(part.more))
+        }
+        lines.push(part.hint)
+        return lines.join("\n")
+    }).join("\n")
 
     readonly property real padding: Theme.scaled(14, 20, root.leanBack)
 
@@ -73,59 +100,70 @@ Rectangle {
             id: glyph
             objectName: "libraryNoticeGlyph"
 
-            symbol: root.roots.length === 0 && root.servers.length > 0 ? "network" : "externaldrive"
+            symbol: root.sections.length > 0 ? root.sections[0].glyph : "externaldrive"
             pointSize: Theme.scaled(20, 28, root.leanBack)
             color: Theme.accentSecondary
         }
 
         Column {
             width: content.width - glyph.width - content.spacing
-            spacing: Theme.scaled(3, 5, root.leanBack)
-
-            Text {
-                objectName: "libraryNoticeTitle"
-                width: parent.width
-                text: root.title
-                color: Theme.textPrimary
-                font.pixelSize: Theme.scaled(14, 20, root.leanBack)
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-            }
+            spacing: Theme.scaled(10, 14, root.leanBack)
 
             Repeater {
-                model: root.listed
+                model: root.sections
 
-                Text {
-                    required property string modelData
+                Column {
+                    required property var modelData
 
-                    objectName: "libraryNoticePath"
                     width: parent.width
-                    text: modelData
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.scaled(12, 17, root.leanBack)
-                    // The end of a path says which folder, its start says which
-                    // drive; both are kept.
-                    elide: Text.ElideMiddle
+                    spacing: Theme.scaled(3, 5, root.leanBack)
+
+                    Text {
+                        objectName: "libraryNoticeTitle"
+                        width: parent.width
+                        text: modelData.title
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.scaled(14, 20, root.leanBack)
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+
+                    Repeater {
+                        model: modelData.listed
+
+                        Text {
+                            required property string modelData
+
+                            objectName: "libraryNoticePath"
+                            width: parent.width
+                            text: modelData
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.scaled(12, 17, root.leanBack)
+                            // The end of a path says which folder, its start
+                            // says which drive; both are kept.
+                            elide: Text.ElideMiddle
+                        }
+                    }
+
+                    Text {
+                        objectName: "libraryNoticeMore"
+                        width: parent.width
+                        visible: modelData.more > 0
+                        height: visible ? implicitHeight : 0
+                        text: qsTr("and %1 more").arg(modelData.more)
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.scaled(12, 17, root.leanBack)
+                    }
+
+                    Text {
+                        objectName: "libraryNoticeHint"
+                        width: parent.width
+                        text: modelData.hint
+                        color: Theme.textTertiary
+                        font.pixelSize: Theme.scaled(12, 17, root.leanBack)
+                        wrapMode: Text.Wrap
+                    }
                 }
-            }
-
-            Text {
-                objectName: "libraryNoticeMore"
-                width: parent.width
-                visible: root.more > 0
-                height: visible ? implicitHeight : 0
-                text: qsTr("and %1 more").arg(root.more)
-                color: Theme.textSecondary
-                font.pixelSize: Theme.scaled(12, 17, root.leanBack)
-            }
-
-            Text {
-                objectName: "libraryNoticeHint"
-                width: parent.width
-                text: root.hint
-                color: Theme.textTertiary
-                font.pixelSize: Theme.scaled(12, 17, root.leanBack)
-                wrapMode: Text.Wrap
             }
         }
     }

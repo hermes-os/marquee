@@ -1459,7 +1459,14 @@ private slots:
         controller.clearWatchHistory();
         QTRY_COMPARE(cleared.count(), 1);
 
-        QCOMPARE(storedRowCount(kidsId), 0);
+        // The row stays, at zero and unwatched as of the clear, so a sync
+        // carries the clear to other devices instead of taking theirs back.
+        QCOMPARE(storedRowCount(kidsId), 1);
+        const QVariantList kept = storedProgress(AppPaths::catalogFile(), mediaId, kidsId);
+        QCOMPARE(kept.size(), 3);
+        QCOMPARE(kept.at(0).toLongLong(), qint64{0});
+        QCOMPARE(kept.at(1).toLongLong(), qint64{7'200'000});
+        QVERIFY(!kept.at(2).toBool());
         QCOMPARE(controller.library()->itemForId(mediaId)->resumePositionMs, qint64{0});
         QCOMPARE(durablePosition(mainId, mediaId), qint64{300'000});
 

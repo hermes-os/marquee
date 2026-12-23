@@ -62,6 +62,8 @@ RemoteServers::RemoteServers(ServerStore *store, QObject *parent)
         }
         m_states.insert(config.id, state);
     }
+    connect(this, &RemoteServers::serversChanged, this, &RemoteServers::pairingChanged);
+    connect(this, &RemoteServers::statusChanged, this, &RemoteServers::pairingChanged);
 }
 
 int RemoteServers::rowCount(const QModelIndex &parent) const
@@ -108,6 +110,25 @@ QHash<int, QByteArray> RemoteServers::roleNames() const
             {PairedRole, "paired"},     {StatusRole, "status"},
             {StatusTextRole, "statusText"}, {KindRole, "kind"},
             {CloudLibraryRole, "cloudLibrary"}};
+}
+
+bool RemoteServers::anyPaired() const
+{
+    const QVector<ServerConfig> &servers = m_store->servers();
+    return std::any_of(servers.cbegin(), servers.cend(), [this](const ServerConfig &server) {
+        return !m_store->token(server.id).isEmpty() && !m_states.value(server.id).refused;
+    });
+}
+
+QHash<QString, QByteArray> RemoteServers::tokens() const
+{
+    QHash<QString, QByteArray> tokens;
+    for (const ServerConfig &config : m_store->servers()) {
+        if (const QByteArray token = m_store->token(config.id); !token.isEmpty()) {
+            tokens.insert(config.id, token);
+        }
+    }
+    return tokens;
 }
 
 QStringList RemoteServers::unreachableNames() const
@@ -227,6 +248,7 @@ void RemoteServers::pairWithCode(const QString &serverId, const QString &code)
                          setMessage(m_store->error());
                          return;
                      }
+                     m_states[serverId].refused = false;
                      setMessage(QStringLiteral("Paired with %1.").arg(displayName(serverId)));
                      testConnection(serverId);
                      emit serversChanged();
@@ -248,6 +270,7 @@ void RemoteServers::setToken(const QString &serverId, const QString &token)
         setMessage(m_store->error());
         return;
     }
+    m_states[serverId].refused = false;
     setMessage(QStringLiteral("Token saved for %1.").arg(displayName(serverId)));
     testConnection(serverId);
     emit serversChanged();
@@ -297,11 +320,13 @@ void RemoteServers::testConnection(const QString &serverId)
             } else if (reply.status == 401) {
                 next.status = QStringLiteral("unpaired");
                 next.statusText = QStringLiteral("The server no longer accepts this device. Pair it again.");
+                next.refused = true;
             } else if (!reply.ok()) {
                 next.status = QStringLiteral("error");
                 next.statusText = reply.error;
             } else {
                 const remote::Capabilities capabilities = *remote::parseCapabilities(reply.json());
+                next.refused = false;
                 next.status = QStringLiteral("online");
                 next.kind = capabilities.kind;
                 next.cloudLibrary = capabilities.cloudLibrary;
@@ -456,10 +481,13 @@ void RemoteServers::applySyncResult(const QString &serverId, const QVariantMap &
     } else if (status == 401) {
         next.status = QStringLiteral("unpaired");
         next.statusText = QStringLiteral("The server no longer accepts this device. Pair it again.");
-    } else if (status >= 400) {
+        next.refused = true;
+    } else if (status >= 300) {
+        // A redirect too, as a test reads it: the sync followed none.
         next.status = QStringLiteral("error");
         next.statusText = message;
     } else {
+        next.refused = false;
         next.status = QStringLiteral("online");
         next.kind = result.value(QStringLiteral("kind")).toString();
         next.cloudLibrary = result.value(QStringLiteral("cloudLibrary")).toBool();

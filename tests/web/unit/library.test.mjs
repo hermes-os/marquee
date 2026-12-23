@@ -135,6 +135,13 @@ test('episodes, next episode and up next stay inside what the profile may see', 
   assert.equal(upNext(snapshot, 3, 's-1', {}).id, 'e1');
   assert.equal(upNext(snapshot, 3, 's-1', { e2: { id: 'e2', watched: true, updated_at: '2' } }).id, 'e3');
   assert.equal(upNext(snapshot, 3, 's-1', { e2: { id: 'e2', watched: false, position_ms: 5, updated_at: '2' } }).id, 'e2');
+  // An entry at zero is no progress: a cleared history starts the show over,
+  // and an episode marked unwatched is the one after the last watched.
+  assert.equal(upNext(snapshot, 3, 's-1', { e2: { id: 'e2', watched: false, position_ms: 0, updated_at: '2' } }).id, 'e1');
+  assert.equal(upNext(snapshot, 3, 's-1', {
+    e1: { id: 'e1', watched: true, position_ms: 0, updated_at: '1' },
+    e3: { id: 'e3', watched: false, position_ms: 0, updated_at: '3' },
+  }).id, 'e2');
 });
 
 test('search finds titles, shows and people the profile may see', () => {

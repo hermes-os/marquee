@@ -108,6 +108,31 @@ void executeOrThrow(QSqlDatabase &database, const QString &sql)
     executeOrThrow(query);
 }
 
+void rollback(QSqlDatabase &database)
+{
+    QSqlQuery query(database);
+    if (!query.exec(QStringLiteral("ROLLBACK"))) {
+        qCWarning(logCatalog) << "catalog rollback failed:" << query.lastError().text();
+    }
+}
+
+/// When `profileId` last cleared the watch history of the root that holds
+/// `mediaId`; invalid when it never did, as for a root that came later.
+[[nodiscard]] QDateTime historyClearedAt(QSqlDatabase &database, const QString &profileId,
+                                         const QString &mediaId)
+{
+    QSqlQuery query = prepared(
+        database,
+        QStringLiteral("SELECT cleared.cleared_at FROM watch_history_cleared AS cleared "
+                       "JOIN media_items AS item "
+                       "ON item.library_root_id = cleared.library_root_id "
+                       "WHERE cleared.profile_id = ? AND item.id = ?"));
+    query.addBindValue(profileId);
+    query.addBindValue(mediaId);
+    executeOrThrow(query);
+    return query.next() ? parseTimestamp(query.value(0).toString()) : QDateTime();
+}
+
 [[nodiscard]] QStringList configuredPaths(const QStringList &paths)
 {
     QStringList configured;
@@ -554,38 +579,123 @@ bool CatalogStore::mergeWatchProgress(const QString &profileId, const WatchProgr
     if (profileId.isEmpty() || row.mediaId.isEmpty() || !row.updatedAt.isValid()) {
         throw std::runtime_error("A merged progress row needs a profile, a title and a time");
     }
-    // The stored text is ISO 8601 UTC with milliseconds throughout, so text
-    // order is time order and the newer row wins in SQL without a read first.
-    // An equal time keeps the stored row, which makes a repeated merge a no-op.
-    QSqlQuery query = prepared(
-        m_database.connection(),
-        QStringLiteral("INSERT INTO watch_progress "
-                       "(profile_id, media_id, position_ms, duration_ms, completed, "
-                       "updated_at) "
-                       "VALUES (?, ?, ?, ?, ?, ?) "
-                       "ON CONFLICT(profile_id, media_id) DO UPDATE SET "
-                       "position_ms = excluded.position_ms, "
-                       "duration_ms = excluded.duration_ms, "
-                       "completed = excluded.completed, "
-                       "updated_at = excluded.updated_at "
-                       "WHERE excluded.updated_at > watch_progress.updated_at"));
-    query.addBindValue(profileId);
-    query.addBindValue(row.mediaId);
-    query.addBindValue(row.positionMs);
-    query.addBindValue(row.durationMs);
-    query.addBindValue(row.completed ? 1 : 0);
-    query.addBindValue(formatTimestamp(row.updatedAt));
-    executeOrThrow(query);
-    return query.numRowsAffected() > 0;
+    QSqlDatabase &database = m_database.connection();
+    // One transaction, so a clear by another process sharing this catalog
+    // (marquee-server) cannot fall between reading its time and the write.
+    executeOrThrow(database, QStringLiteral("BEGIN IMMEDIATE"));
+    try {
+        WatchProgressRow merged = row;
+        // Progress from before the profile cleared its history was cleared
+        // with the rest, wherever it was made. Stored as the clear at the
+        // clear's time, it wins over every copy of it, so the next sync takes
+        // the clear back to whoever sent it.
+        const QDateTime clearedAt = historyClearedAt(database, profileId, row.mediaId);
+        if (clearedAt.isValid() && merged.updatedAt <= clearedAt) {
+            merged.positionMs = 0;
+            merged.completed = false;
+            merged.updatedAt = clearedAt;
+        }
+        // The stored text is ISO 8601 UTC with milliseconds throughout, so
+        // text order is time order and the newer row wins in SQL. An equal
+        // time keeps the stored row, which makes a repeated merge a no-op.
+        QSqlQuery query = prepared(
+            database,
+            QStringLiteral("INSERT INTO watch_progress "
+                           "(profile_id, media_id, position_ms, duration_ms, completed, "
+                           "updated_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?) "
+                           "ON CONFLICT(profile_id, media_id) DO UPDATE SET "
+                           "position_ms = excluded.position_ms, "
+                           "duration_ms = excluded.duration_ms, "
+                           "completed = excluded.completed, "
+                           "updated_at = excluded.updated_at "
+                           "WHERE excluded.updated_at > watch_progress.updated_at"));
+        query.addBindValue(profileId);
+        query.addBindValue(merged.mediaId);
+        query.addBindValue(merged.positionMs);
+        query.addBindValue(merged.durationMs);
+        query.addBindValue(merged.completed ? 1 : 0);
+        query.addBindValue(formatTimestamp(merged.updatedAt));
+        executeOrThrow(query);
+        const bool written = query.numRowsAffected() > 0;
+        executeOrThrow(database, QStringLiteral("COMMIT"));
+        return written;
+    } catch (...) {
+        rollback(database);
+        throw;
+    }
 }
 
-void CatalogStore::clearWatchProgress(const QString &profileId)
+void CatalogStore::clearWatchHistory(const QString &profileId,
+                                     const QHash<QString, QByteArray> &serverTokens)
 {
-    QSqlQuery query = prepared(
-        m_database.connection(),
-        QStringLiteral("DELETE FROM watch_progress WHERE profile_id = ?"));
-    query.addBindValue(profileId);
-    executeOrThrow(query);
+    if (profileId.isEmpty()) {
+        throw std::runtime_error("No profile is chosen, so there is no watch history to clear");
+    }
+    QSqlDatabase &database = m_database.connection();
+    executeOrThrow(database, QStringLiteral("BEGIN IMMEDIATE"));
+    try {
+        // Read once the write lock is held, so nothing another process
+        // sharing the catalog (marquee-server) writes falls between the
+        // clear's time and its rows.
+        const QString now = formatTimestamp(QDateTime::currentDateTimeUtc());
+        // The servers paired now are the ones the clear reaches, under the
+        // tokens they have now. First, so one paired again since its last
+        // sync starts over before the clear covers it.
+        for (auto it = serverTokens.constBegin(); it != serverTokens.constEnd(); ++it) {
+            recordRemoteToken(it.key(), it.value());
+        }
+        // Every root the catalog holds now, servers that are away included.
+        // A record never moves back, should the clock have.
+        QSqlQuery cleared = prepared(
+            database,
+            QStringLiteral("INSERT INTO watch_history_cleared "
+                           "(profile_id, library_root_id, cleared_at) "
+                           "SELECT ?, id, ? FROM library_roots WHERE true "
+                           "ON CONFLICT(profile_id, library_root_id) DO UPDATE SET "
+                           "cleared_at = max(cleared_at, excluded.cleared_at)"));
+        cleared.addBindValue(profileId);
+        cleared.addBindValue(now);
+        executeOrThrow(cleared);
+        // The cleared row must be newer than every copy of the old one, so a
+        // row stamped at or after now (by a clock ahead of this one, through
+        // a server) is stamped a millisecond after its own time instead.
+        QSqlQuery rows = prepared(
+            database,
+            QStringLiteral("UPDATE watch_progress SET position_ms = 0, completed = 0, "
+                           "updated_at = CASE WHEN updated_at < ? THEN ? ELSE "
+                           "coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, "
+                           "'+0.001 seconds'), ?) END "
+                           "WHERE profile_id = ?"));
+        rows.addBindValue(now);
+        rows.addBindValue(now);
+        rows.addBindValue(now);
+        rows.addBindValue(profileId);
+        executeOrThrow(rows);
+        executeOrThrow(database, QStringLiteral("COMMIT"));
+    } catch (...) {
+        rollback(database);
+        throw;
+    }
+}
+
+void CatalogStore::deleteWatchProgress(const QString &profileId)
+{
+    QSqlDatabase &database = m_database.connection();
+    executeOrThrow(database, QStringLiteral("BEGIN IMMEDIATE"));
+    try {
+        for (const QString &sql : {QStringLiteral("DELETE FROM watch_progress WHERE profile_id = ?"),
+                                   QStringLiteral("DELETE FROM watch_history_cleared "
+                                                  "WHERE profile_id = ?")}) {
+            QSqlQuery query = prepared(database, sql);
+            query.addBindValue(profileId);
+            executeOrThrow(query);
+        }
+        executeOrThrow(database, QStringLiteral("COMMIT"));
+    } catch (...) {
+        rollback(database);
+        throw;
+    }
 }
 
 QVector<LibraryRoot> CatalogStore::knownRoots() const
@@ -645,11 +755,7 @@ void CatalogStore::applyAvailableScan(const LibraryRoot &root,
 
         executeOrThrow(database, QStringLiteral("COMMIT"));
     } catch (...) {
-        QSqlQuery rollback(database);
-        if (!rollback.exec(QStringLiteral("ROLLBACK"))) {
-            qCWarning(logCatalog) << "catalog rollback failed:"
-                                  << rollback.lastError().text();
-        }
+        rollback(database);
         throw;
     }
 }

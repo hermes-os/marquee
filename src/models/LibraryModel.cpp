@@ -188,14 +188,11 @@ int LibraryModel::titleCount() const
 
 std::optional<MediaItem> LibraryModel::itemForId(const QString &mediaId) const
 {
-    const auto match = std::find_if(
-        m_items.cbegin(), m_items.cend(), [&mediaId](const MediaItem &item) {
-            return item.id == mediaId;
-        });
-    if (match == m_items.cend()) {
+    const auto row = m_rowById.constFind(mediaId);
+    if (row == m_rowById.constEnd()) {
         return std::nullopt;
     }
-    return *match;
+    return m_items.at(*row);
 }
 
 QVariantMap LibraryModel::detailsForId(const QString &mediaId) const
@@ -319,13 +316,19 @@ void LibraryModel::replaceItems(QVector<MediaItem> items)
 
     beginResetModel();
     m_items = std::move(items);
+    m_rowById.clear();
+    m_rowById.reserve(m_items.size());
+    for (qsizetype row = 0; row < m_items.size(); ++row) {
+        // The first row of an id wins, as a walk from the top would find.
+        if (!m_rowById.contains(m_items.at(row).id)) {
+            m_rowById.insert(m_items.at(row).id, row);
+        }
+    }
     endResetModel();
 
     for (auto sequence = m_progressSequences.begin(); sequence != m_progressSequences.end();) {
-        const bool projected = std::any_of(
-            m_items.cbegin(), m_items.cend(),
-            [&sequence](const MediaItem &item) { return item.id == sequence.key(); });
-        sequence = projected ? std::next(sequence) : m_progressSequences.erase(sequence);
+        sequence = m_rowById.contains(sequence.key()) ? std::next(sequence)
+                                                      : m_progressSequences.erase(sequence);
     }
 
     if (previousCount != static_cast<int>(m_items.size())) {
@@ -338,13 +341,11 @@ void LibraryModel::applyWatchProgress(const QString &mediaId,
                                       qint64 durationMs,
                                       quint64 sequence)
 {
-    const auto match = std::find_if(
-        m_items.begin(), m_items.end(), [&mediaId](const MediaItem &item) {
-            return item.id == mediaId;
-        });
-    if (match == m_items.end()) {
+    const auto row = m_rowById.constFind(mediaId);
+    if (row == m_rowById.constEnd()) {
         return;
     }
+    MediaItem *const match = &m_items[*row];
 
     const auto newest = m_progressSequences.constFind(mediaId);
     if (newest != m_progressSequences.constEnd() && sequence < newest.value()) {
@@ -361,6 +362,6 @@ void LibraryModel::applyWatchProgress(const QString &mediaId,
     }
 
     match->durationSeconds = durationSeconds;
-    const int row = static_cast<int>(std::distance(m_items.begin(), match));
-    emit dataChanged(index(row, 0), index(row, 0), {MetadataRole});
+    emit dataChanged(index(static_cast<int>(*row), 0), index(static_cast<int>(*row), 0),
+                     {MetadataRole});
 }

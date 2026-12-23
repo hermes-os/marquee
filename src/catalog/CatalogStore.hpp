@@ -84,14 +84,32 @@ public:
     [[nodiscard]] QVector<WatchProgressRow> watchProgress(const QString &profileId);
     /// Stores `row` for `profileId` only when it is newer than the stored
     /// row, keeping the row's own time, so devices that sync the same rows in
-    /// any order and any number of times agree. Returns whether it was
-    /// written. Throws on an empty profile, title or time.
+    /// any order and any number of times agree. A row from before the
+    /// profile last cleared the history of the title's root is stored as
+    /// cleared, at the time of the clear, so the clear reaches whoever still
+    /// held it; a root that came after the clear keeps its rows. Returns
+    /// whether anything was written. Throws on an empty profile, title or
+    /// time.
     bool mergeWatchProgress(const QString &profileId, const WatchProgressRow &row);
     /// Forgets every resume point and completion of `profileId` only,
     /// `WatchProgressStore.swift:126-131`'s `clearAll` on that profile's store;
-    /// the titles and every other profile's progress stay. Deleting a profile
-    /// removes its progress with the same call.
-    void clearWatchProgress(const QString &profileId);
+    /// the titles and every other profile's progress stay. Each row is kept
+    /// as position zero, not watched, at the time of the clear, the shape the
+    /// media API already reads as no progress, so a sync carries the clear to
+    /// every device instead of bringing their copies back. The clear covers
+    /// every root the catalog holds, servers that are away included.
+    /// `serverTokens` holds the token of each media server paired now,
+    /// switched on or not, by server id: in the same transaction they become
+    /// the tokens the servers' state is kept for (`adoptRemoteToken`). So the
+    /// clear reaches each of them under that token, and a server first paired
+    /// after it, or paired again with another token, keeps its history there,
+    /// but for the titles this machine's newer rows, the clear's zero rows
+    /// included, replace. Throws on an empty profile.
+    void clearWatchHistory(const QString &profileId,
+                           const QHash<QString, QByteArray> &serverTokens = {});
+    /// Deletes every progress row of `profileId` and the record of its last
+    /// clear: the profile itself is gone.
+    void deleteWatchProgress(const QString &profileId);
     /// Where cached TMDB artwork lives, so a projection can name the images
     /// that exist. Without it no cached image is ever reported.
     void setMetadataCache(const MetadataStore::CacheDirectories &cache);
@@ -109,18 +127,44 @@ public:
     /// upserts and removes. Nothing is removed while the server says its
     /// own library is unreadable. Every kept title keeps its id, its watch
     /// progress and its cached artwork. Records the cursor for the next sync.
-    void applyRemoteCatalog(const QString &serverId, const RemoteCatalogPage &page);
+    /// Returns whether the answer changed what the library shows: a full
+    /// answer, a title stored or removed, or the server's whole library
+    /// becoming readable or unreadable, which a delta may say with no title.
+    [[nodiscard]] bool applyRemoteCatalog(const QString &serverId, const RemoteCatalogPage &page);
     /// The cursor the last stored answer of `serverId` carried, empty before
     /// the first.
     [[nodiscard]] QString remoteCursor(const QString &serverId);
-    /// Forgets the cursor, so the next sync asks for the whole catalog.
-    void clearRemoteCursor(const QString &serverId);
-    /// Records whether the last attempt to reach `serverId` succeeded. The
-    /// rows stay either way.
+    /// `serverId`'s state is kept for `token` from now on; the catalog keeps a
+    /// short hash of it, never the token. A token other than the one the
+    /// state was kept for may show this machine other titles and match its
+    /// profiles to other ones there, so the server starts over: its cursor
+    /// goes, so the next sync asks for the whole catalog, and so do the clears
+    /// of watch history that covered it, so what a profile matched through
+    /// the new token holds there is not taken as cleared. The server's titles
+    /// and their progress here stay, a clear's zero rows included, and sync
+    /// with that profile by time like any progress. State kept for no token
+    /// starts over as well: a server with no state yet, or with state from
+    /// before the catalog recorded tokens. Every clear records the token of
+    /// each server paired then, so a clear that covers such a server was made
+    /// while it had no token, and its cursor belongs to no token this machine
+    /// knows. A failure leaves everything as it was. Throws on an empty id or
+    /// token.
+    void adoptRemoteToken(const QString &serverId, const QByteArray &token);
+    /// Records whether `serverId` is there, as its last sync found or a push
+    /// since found it gone. The rows stay either way.
     void setRemoteReachable(const QString &serverId, bool reachable);
-    /// The artwork `serverId` has that is not cached yet, at most `limit`.
+    /// The artwork `serverId` has that is not cached yet, at most `limit`,
+    /// that of titles the server can read first: it answers an offline
+    /// title's own artwork only once the drive is back.
     [[nodiscard]] QVector<RemoteArtworkNeed> remoteArtworkNeeds(const QString &serverId,
                                                                int limit);
+    /// The ids of `serverId`'s titles that have a story map there, those of
+    /// titles the server can read first, less those whose map did not come
+    /// (`setRemoteStoryMissed`) and that no catalog page has listed since.
+    [[nodiscard]] QStringList remoteStoryTitles(const QString &serverId);
+    /// Records that the story map of `serverId`'s title `remoteId` did not
+    /// come, until a catalog page lists the title again.
+    void setRemoteStoryMissed(const QString &serverId, const QString &remoteId);
     /// Records that `kind` artwork of `mediaId` is cached as `fileName` under
     /// the remote artwork directory.
     void setRemoteArtwork(const QString &mediaId, const QString &kind, const QString &fileName);
@@ -144,6 +188,8 @@ private:
     /// Fills in what only a remote title has: its server ids, metadata,
     /// maturity, length and cached artwork.
     void attachRemote(QVector<MediaItem> &items);
+    /// `adoptRemoteToken`'s writes, in the caller's transaction.
+    void recordRemoteToken(const QString &serverId, const QByteArray &token);
 
     CatalogDatabase m_database;
     QVector<LibraryRoot> m_knownRoots;

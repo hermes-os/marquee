@@ -120,6 +120,9 @@ signals:
 
 private:
     QVector<MediaItem> m_items;
+    // Each title's row by id, rebuilt with the items, so a lookup (Play
+    // Something may look up every title it cannot open) does not walk them.
+    QHash<QString, qsizetype> m_rowById;
     // Newest progress sequence applied per title, kept across projection
     // replacements for the titles that survive them.
     QHash<QString, quint64> m_progressSequences;

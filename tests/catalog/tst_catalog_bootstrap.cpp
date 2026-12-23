@@ -23,8 +23,8 @@
 
 namespace
 {
-// Migration 9 (media servers) is the latest.
-constexpr int kCurrentSchemaVersion = 9;
+// Migration 11 (when a profile last cleared its watch history) is the latest.
+constexpr int kCurrentSchemaVersion = 11;
 
 constexpr auto insertMoviesRoot =
     "INSERT INTO library_roots (id, path, display_name) "
@@ -57,11 +57,12 @@ bool execute(CatalogDatabase &catalog, const QString &sql)
     return query.value(0).toInt();
 }
 
-/// What migration 9 added, dropped, so a migrated catalog stands for an
-/// older one again.
-[[nodiscard]] bool dropMigrationNine(CatalogDatabase &catalog)
+/// What migrations 9 to 11 added, dropped, so a migrated catalog stands for a
+/// version 8 one again (migration 10's columns go with migration 9's tables).
+[[nodiscard]] bool dropMigrationsAfterEight(CatalogDatabase &catalog)
 {
-    return execute(catalog, QStringLiteral("DROP TABLE remote_sync"))
+    return execute(catalog, QStringLiteral("DROP TABLE watch_history_cleared"))
+        && execute(catalog, QStringLiteral("DROP TABLE remote_sync"))
         && execute(catalog, QStringLiteral("DROP TABLE remote_titles"));
 }
 
@@ -277,7 +278,7 @@ private slots:
                  QStringList({"episode_metadata", "library_roots", "media_items",
                                       "remote_sync", "remote_titles",
                                       "title_cast", "title_keyword", "title_metadata",
-                                      "watch_progress"}));
+                                      "watch_history_cleared", "watch_progress"}));
     }
 
     void reopeningMigratedCatalogKeepsSchemaVersionAndRows()
@@ -437,7 +438,7 @@ private slots:
                  QStringList({"episode_metadata", "library_roots", "media_items",
                                       "remote_sync", "remote_titles",
                                       "title_cast", "title_keyword", "title_metadata",
-                                      "watch_progress"}));
+                                      "watch_history_cleared", "watch_progress"}));
     }
 
     void rejectsRowsWithoutAnIdentity()
@@ -477,7 +478,7 @@ private slots:
                  QStringList({"episode_metadata", "library_roots", "media_items",
                                       "remote_sync", "remote_titles",
                                       "title_cast", "title_keyword", "title_metadata",
-                                      "watch_progress"}));
+                                      "watch_history_cleared", "watch_progress"}));
         QCOMPARE(
             indexNames(catalog),
             QStringList({"media_items_root_idx", "media_items_show_idx",
@@ -506,7 +507,7 @@ private slots:
             // migration 7 adds, holding matched and unmatched titles.
             CatalogDatabase seeded(path);
             seeded.migrate();
-            QVERIFY(dropMigrationNine(seeded));
+            QVERIFY(dropMigrationsAfterEight(seeded));
             QVERIFY(execute(seeded, "ALTER TABLE title_metadata DROP COLUMN matcher_version"));
             QVERIFY(execute(seeded, "ALTER TABLE title_metadata DROP COLUMN rematch_attempted_at"));
             QVERIFY(execute(seeded, "PRAGMA user_version = 6"));
@@ -540,7 +541,7 @@ private slots:
             // migration 8 adds.
             CatalogDatabase seeded(path);
             seeded.migrate();
-            QVERIFY(dropMigrationNine(seeded));
+            QVERIFY(dropMigrationsAfterEight(seeded));
             QVERIFY(execute(seeded, "ALTER TABLE title_metadata DROP COLUMN rematch_attempted_at"));
             QVERIFY(execute(seeded, "PRAGMA user_version = 7"));
             QVERIFY(execute(seeded,
@@ -560,6 +561,105 @@ private slots:
         QCOMPARE(query.value(0).toInt(), 11);
         QCOMPARE(query.value(1).toInt(), 2);
         QVERIFY(query.value(2).isNull());
+    }
+
+    // A title that went away before the column existed was sent with
+    // `available: false` then and is not sent again until it changes, so
+    // the cursors go with the upgrade and the next sync asks for everything.
+    // Which token a server's state belongs to is not known yet, and no story
+    // map has failed to come.
+    void migrationTenMarksStoredServerTitlesAvailableAndForgetsTheCursors()
+    {
+        QTemporaryDir dataDirectory;
+        const QString path = QDir(dataDirectory.path()).filePath("catalog.sqlite");
+        {
+            // A schema 9 catalog holding a media server's title and where
+            // its last sync left off.
+            CatalogDatabase seeded(path);
+            seeded.migrate();
+            QVERIFY(execute(seeded, "DROP TABLE watch_history_cleared"));
+            QVERIFY(execute(seeded, "ALTER TABLE remote_titles DROP COLUMN available"));
+            QVERIFY(execute(seeded, "ALTER TABLE remote_titles DROP COLUMN story_missed"));
+            QVERIFY(execute(seeded, "ALTER TABLE remote_sync DROP COLUMN library_available"));
+            QVERIFY(execute(seeded, "ALTER TABLE remote_sync DROP COLUMN token_fingerprint"));
+            QVERIFY(execute(seeded, "PRAGMA user_version = 9"));
+            QVERIFY(execute(seeded,
+                            "INSERT INTO library_roots (id, path, display_name) "
+                            "VALUES ('server-1', 'marquee-remote:server-1', 'Den')"));
+            QVERIFY(execute(seeded,
+                            "INSERT INTO media_items (id, library_root_id, relative_path, "
+                            "media_kind, title, sort_title, file_size, modified_at, "
+                            "discovered_at, updated_at) VALUES ('r:server-1:m-1', 'server-1', "
+                            "'m-1', 'movie', 'Arrival', 'arrival', 1, '2016-01-01T00:00:00Z', "
+                            "'2016-01-01T00:00:00Z', '2016-01-01T00:00:00Z')"));
+            QVERIFY(execute(seeded,
+                            "INSERT INTO remote_titles (media_id, server_id, remote_id) "
+                            "VALUES ('r:server-1:m-1', 'server-1', 'm-1')"));
+            QVERIFY(execute(seeded,
+                            "INSERT INTO remote_sync (server_id, catalog_cursor, synced_at) "
+                            "VALUES ('server-1', '1f2e3d.42', '2026-01-01T00:00:00.000Z')"));
+        }
+
+        CatalogDatabase catalog(path);
+        catalog.migrate();
+
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
+        QSqlQuery query(catalog.connection());
+        QVERIFY(query.exec("SELECT remote_id, available, story_missed FROM remote_titles"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toString(), QStringLiteral("m-1"));
+        QCOMPARE(query.value(1).toInt(), 1);
+        QCOMPARE(query.value(2).toInt(), 0);
+        QVERIFY(!query.next());
+        QVERIFY(query.exec("SELECT server_id, catalog_cursor, synced_at, library_available, "
+                           "token_fingerprint FROM remote_sync"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toString(), QStringLiteral("server-1"));
+        QVERIFY(query.value(1).isNull());
+        QCOMPARE(query.value(2).toString(), QStringLiteral("2026-01-01T00:00:00.000Z"));
+        QCOMPARE(query.value(3).toInt(), 1);
+        QVERIFY(query.value(4).isNull());
+        QVERIFY(!query.next());
+    }
+
+    void migrationElevenStartsWithNoClearedHistoryAndKeepsTheProgress()
+    {
+        QTemporaryDir dataDirectory;
+        const QString path = QDir(dataDirectory.path()).filePath("catalog.sqlite");
+        {
+            // A schema 10 catalog with a profile's progress on a title.
+            CatalogDatabase seeded(path);
+            seeded.migrate({QStringLiteral("main")});
+            QVERIFY(execute(seeded, "DROP TABLE watch_history_cleared"));
+            QVERIFY(execute(seeded, "PRAGMA user_version = 10"));
+            QVERIFY(execute(seeded, insertMoviesRoot));
+            QVERIFY(execute(seeded, insertMediaItem("'movie-a'", "'root-1'")));
+            QVERIFY(execute(seeded,
+                            "INSERT INTO watch_progress (profile_id, media_id, position_ms, "
+                            "duration_ms, completed, updated_at) VALUES ('main', 'movie-a', "
+                            "754000, 5400000, 0, '2026-01-01T00:00:00.000Z')"));
+        }
+
+        CatalogDatabase catalog(path);
+        catalog.migrate({QStringLiteral("main")});
+
+        QCOMPARE(schemaVersionOf(catalog), kCurrentSchemaVersion);
+        QVERIFY(tableNames(catalog).contains(QStringLiteral("watch_history_cleared")));
+        QCOMPARE(rowCount(catalog, "watch_history_cleared"), 0);
+        QSqlQuery query(catalog.connection());
+        QVERIFY(query.exec("SELECT position_ms FROM watch_progress WHERE media_id = 'movie-a'"));
+        QVERIFY(query.next());
+        QCOMPARE(query.value(0).toInt(), 754000);
+
+        // A clear is recorded per root and goes with its root.
+        QVERIFY(execute(catalog,
+                        "INSERT INTO watch_history_cleared (profile_id, library_root_id, "
+                        "cleared_at) VALUES ('main', 'root-1', '2026-02-01T00:00:00.000Z')"));
+        QVERIFY(!execute(catalog,
+                         "INSERT INTO watch_history_cleared (profile_id, library_root_id, "
+                         "cleared_at) VALUES ('main', 'no-such-root', '2026-02-01T00:00:00.000Z')"));
+        QVERIFY(execute(catalog, "DELETE FROM library_roots WHERE id = 'root-1'"));
+        QCOMPARE(rowCount(catalog, "watch_history_cleared"), 0);
     }
 
     void upgradedVersionOneCatalogRejectsRowsWithoutAnIdentity()
@@ -888,7 +988,7 @@ private slots:
     // catalog gives that exact shape without restating migrations 1 to 5.
     static bool downgradeToVersionFive(CatalogDatabase &catalog)
     {
-        return dropMigrationNine(catalog)
+        return dropMigrationsAfterEight(catalog)
             && execute(catalog, "DROP TRIGGER media_items_metadata_cleanup")
             && execute(catalog, "DROP TABLE title_cast")
             && execute(catalog, "DROP TABLE title_keyword")

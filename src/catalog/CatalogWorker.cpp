@@ -56,11 +56,12 @@ RemoteSync &CatalogWorker::remoteSync()
 void CatalogWorker::syncRemote(const QVector<RemoteEndpoint> &endpoints,
                                const QVector<LocalProfileRef> &profiles)
 {
+    // With no server, and none synced since the start, nothing runs.
+    if (endpoints.isEmpty() && !m_remote) {
+        return;
+    }
     try {
-        RemoteSync &sync = remoteSync();
-        for (const RemoteEndpoint &endpoint : endpoints) {
-            sync.sync(endpoint, profiles);
-        }
+        remoteSync().syncServers(endpoints, profiles);
     } catch (const std::exception &error) {
         m_store.reset();
         qCWarning(logCatalog) << "media servers not synced:" << error.what();
@@ -179,12 +180,13 @@ void CatalogWorker::recordProgress(const QString &profileId,
     }
 }
 
-void CatalogWorker::clearWatchHistory(const QString &profileId)
+void CatalogWorker::clearWatchHistory(const QString &profileId,
+                                      const QHash<QString, QByteArray> &serverTokens)
 {
     m_activeProfileId = profileId;
     try {
         store();
-        m_store->clearWatchProgress(profileId);
+        m_store->clearWatchHistory(profileId, serverTokens);
         emit projectionReloaded(m_store->projection(m_store->knownRoots(), profileId),
                                 profileId);
         emit watchHistoryCleared();
@@ -200,7 +202,7 @@ void CatalogWorker::deleteProfileProgress(const QString &profileId)
 {
     try {
         store();
-        m_store->clearWatchProgress(profileId);
+        m_store->deleteWatchProgress(profileId);
     } catch (const std::exception &error) {
         m_store.reset();
         qCWarning(logCatalog) << "progress of a deleted profile not removed:"

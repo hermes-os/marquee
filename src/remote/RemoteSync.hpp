@@ -13,8 +13,13 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include "remote/MediaApi.hpp"
+
+namespace remote {
+struct Reply;
+}
 
 class CatalogStore;
 class QNetworkAccessManager;
@@ -50,9 +55,10 @@ Q_DECLARE_METATYPE(QVector<LocalProfileRef>)
 /// neither the GUI nor the worker's other work, and costs at most the
 /// request timeouts.
 ///
-/// A server that cannot be reached, or answers with an error, changes no
-/// row: the titles, their artwork and every profile's progress stay as the
-/// last sync left them.
+/// A server that cannot be reached, or answers with an error, costs no
+/// stored data: the titles, their artwork and every profile's progress stay
+/// as the last sync left them, and a story map that did not come is only
+/// marked so (`CatalogStore::setRemoteStoryMissed`).
 class RemoteSync final : public QObject
 {
     Q_OBJECT
@@ -66,10 +72,27 @@ public:
     ~RemoteSync() override;
 
     /// Starts a sync of `endpoint`: capabilities, catalog (the delta since
-    /// the last one), story maps, missing artwork, then watch state both
-    /// ways for every profile in `profiles` that matches a server profile. A
-    /// sync asked for while one of the same server runs follows it.
+    /// the last one), the story maps and artwork not cached yet, then watch
+    /// state both ways for every profile in `profiles` that matches a server
+    /// profile. A story map that does not come is marked so and waits until a
+    /// catalog page lists its title again. After a network error on one, the
+    /// sync asks for the capabilities again: if they do not come, it ends
+    /// there and marks nothing, so the next sync asks for the map again; if
+    /// they come, it asks for no more maps this time. A sync asked for while
+    /// one of the same server runs follows it, unless it has another token:
+    /// then the one running stops. Before it reads the catalog, a sync
+    /// records its token as the one the server's state is kept for, which
+    /// starts the server over when the token is another
+    /// (`CatalogStore::adoptRemoteToken`); when that cannot be recorded, the
+    /// sync ends after the capabilities, reading no catalog or watch state
+    /// and sending no progress.
     void sync(const RemoteEndpoint &endpoint, const QVector<LocalProfileRef> &profiles);
+    /// `sync`s each of `endpoints`, every server that is switched on and
+    /// paired, and forgets every other one: nothing runs, waits or is pushed
+    /// for a server switched off or gone, so no work under a token it had
+    /// outlives that, and a clear that records its new token stands.
+    void syncServers(const QVector<RemoteEndpoint> &endpoints,
+                     const QVector<LocalProfileRef> &profiles);
     /// Sends the progress recorded since the last push for `serverId`'s
     /// titles, a little later, so the ten-second recordings of a film
     /// become one request.
@@ -96,8 +119,16 @@ signals:
 private:
     struct Run;
     void step(const std::shared_ptr<Run> &run);
+    /// The capabilities `reply` holds; none after ending `run` as an answer
+    /// that is not them ends it.
+    std::optional<remote::Capabilities> capabilitiesIn(const std::shared_ptr<Run> &run,
+                                                       const remote::Reply &reply);
     void fetchCatalog(const std::shared_ptr<Run> &run);
     void fetchStories(const std::shared_ptr<Run> &run);
+    /// After `remoteId`'s story map got no answer, or one cut off or too
+    /// large: asks the server's capabilities whether it is still there.
+    void checkServerAfterStory(const std::shared_ptr<Run> &run, const QString &remoteId);
+    void markStoryMissed(const std::shared_ptr<Run> &run, const QString &remoteId);
     void fetchArtwork(const std::shared_ptr<Run> &run);
     void syncWatchState(const std::shared_ptr<Run> &run);
     void pushProfiles(const std::shared_ptr<Run> &run, bool everything);

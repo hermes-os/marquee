@@ -54,7 +54,16 @@ the reason. Read these before copying an example.
   (nothing is deleted, and nothing reads it) and creates the new table empty,
   rather than refusing and blocking the library. A profile created later
   starts with no progress, and clearing watch history clears the active
-  profile only, as `WatchProgressStore.swift` does.
+  profile only, as `WatchProgressStore.swift` does. The clear keeps each row
+  at zero with a later time, which media servers sync like any progress, and
+  migration 11's `watch_history_cleared` records it per library root. Progress
+  from before the clear that arrives later, from a server or a device that
+  uses one, is stored as the clear. The clear also records the token of
+  every server paired then, switched on or not. A root added afterwards, or a
+  server first paired afterwards, keeps its own history. The first sync or
+  clear under a server's new token drops the records it had, so the profile
+  matched through that token loses only what this machine's newer rows
+  replace, the clear's zero rows included.
 - `AppPaths` appends `config`, `data`, and `cache` to Qt's per-application XDG
   location (organization `HermesOS`, application `Marquee`), so the tree under
   section 9 gains those segments. Profiles are one `profiles.json` beside the
@@ -260,7 +269,26 @@ Focus-chrome facts established by the poster-card work, covered by
   Play Something and the Kids rule treat it as they treat a file. What only a
   remote title has (the server's maturity, metadata, artwork flags, cached
   artwork names) is in migration 9's `remote_titles`; `remote_sync` keeps each
-  server's catalog cursor. Neither holds an address or a token: addresses are
+  server's catalog cursor. Migration 10 adds whether the server can read the
+  title (`available`) and, for Tape Machine, its whole library
+  (`library_available`). Such a title stays listed and is not played, and
+  Home names its server. The migration forgets the stored cursors, so the
+  next sync fetches each catalog whole. It also adds a short hash of the
+  token the server's state is kept for (`token_fingerprint`). A sync under
+  another token starts the server over before it reads the catalog. A sync
+  that cannot record the token stops after the server's capabilities: it
+  reads no catalog or watch state and sends no progress, so the next one
+  tries again. A server switched off or removed is forgotten at the next sync
+  request: nothing runs or waits under the token it had. Each sync asks for
+  the story maps the cache lacks, those of its catalog page's titles first
+  and then every other one the catalog lists, so a sync stopped before its
+  maps came (its server switched off, the app quit) leaves them to the next.
+  A map that did not come is marked on its title (`story_missed`, also
+  migration 10) and waits until a catalog page lists the title again. After a
+  network error on a map, the sync asks for the server's capabilities again:
+  if they do not come, it ends there as it would at its start and marks
+  nothing; if they come, it marks the map, asks for no more maps and goes on.
+  Neither table holds an address or a token: addresses are
   in `servers.json` and tokens in `server-tokens.json` (owner-only, written
   with `QSaveFile`) beside `marquee.ini` (`ServerStore`). `remote::` in
   `MediaApi` reads and writes both spellings of `/api/v1` (Marquee's server

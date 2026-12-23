@@ -1267,6 +1267,20 @@ FocusScope {
                                 font.pixelSize: 12
                                 wrapMode: Text.WordWrap
                             }
+
+                            // v3's own: the released app has no media
+                            // servers. A clear is synced like any progress,
+                            // so it reaches them and every device that uses
+                            // them.
+                            Text {
+                                objectName: "watchHistoryServersNote"
+                                width: parent.width
+                                visible: root.servers.anyPaired
+                                text: qsTr("Your media servers clear it too, and so do the devices that use them.")
+                                color: Theme.textSecondary
+                                font.pixelSize: 12
+                                wrapMode: Text.WordWrap
+                            }
                         }
 
                         Row {

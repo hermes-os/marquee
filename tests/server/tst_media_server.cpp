@@ -103,6 +103,7 @@ private slots:
     void subtitlesArriveAsWebVtt();
     void onlyBandersnatchHasAStoryMap();
     void watchStateMergesByUpdatedAt();
+    void progressFromBeforeAClearIsStoredAsTheClear();
     void anUnavailableRootKeepsItsTitlesButServesNothing();
     void hlsEncodersStopWhenTheClientGoesAway();
     void aFragmentedMp4KeepsTheFilmsTimeline();
@@ -769,6 +770,72 @@ void TestMediaServer::watchStateMergesByUpdatedAt()
     const auto rows = store.watchProgress(main);
     QCOMPARE(rows.size(), 1);
     QCOMPARE(rows.at(0).positionMs, 40 * 60 * 1000);
+}
+
+// The desktop sharing this data root clears a profile's history: progress a
+// device made before the clear and sends afterwards is stored as the clear,
+// which the answer and every later read show, and progress after it is kept.
+void TestMediaServer::progressFromBeforeAClearIsStoredAsTheClear()
+{
+    const QByteArray token = pair(QStringLiteral("full")).toLatin1();
+    QString main;
+    for (const QJsonValue &value : request("GET", QStringLiteral("/api/v1/profiles"), token).json().value(QLatin1String("profiles")).toArray()) {
+        if (!value.toObject().value(QLatin1String("kids")).toBool()) {
+            main = value.toObject().value(QLatin1String("id")).toString();
+        }
+    }
+    const QString film = titleId(QStringLiteral("Plain Film"), token);
+    const QString odd = titleId(QStringLiteral("Odd Container"), token);
+    const QString path = QStringLiteral("/api/v1/profiles/%1/watch-state").arg(main);
+    const auto put = [&](const QString &id, qint64 position, const QDateTime &at) {
+        const QJsonObject entry{{QStringLiteral("id"), id},
+                                {QStringLiteral("position_ms"), position},
+                                {QStringLiteral("duration_ms"), qint64{2 * 60 * 60 * 1000}},
+                                {QStringLiteral("watched"), false},
+                                {QStringLiteral("updated_at"), at.toString(Qt::ISODateWithMs)}};
+        return request("PUT", path, token,
+                       QJsonDocument(QJsonObject{{QStringLiteral("entries"), QJsonArray{entry}}}).toJson())
+            .json();
+    };
+    const auto stored = [&](const QString &id) {
+        for (const QJsonValue &entry :
+             request("GET", path, token).json().value(QLatin1String("entries")).toArray()) {
+            if (entry.toObject().value(QLatin1String("id")).toString() == id) {
+                return entry.toObject();
+            }
+        }
+        return QJsonObject();
+    };
+    const QDateTime earlier = QDateTime::currentDateTimeUtc().addSecs(-3600);
+    QCOMPARE(put(film, 30 * 60 * 1000, earlier).value(QLatin1String("applied")).toArray().size(), 1);
+
+    const QDateTime clearing = QDateTime::currentDateTimeUtc();
+    {
+        CatalogStore store(AppPaths::catalogFile());
+        store.clearWatchHistory(main);
+    }
+    QCOMPARE(stored(film).value(QLatin1String("position_ms")).toInteger(), 0);
+
+    // A phone that was offline sends what it had from before the clear.
+    const QJsonObject late = put(film, 45 * 60 * 1000, earlier.addSecs(60));
+    QCOMPARE(late.value(QLatin1String("entries")).toArray().at(0).toObject().value(QLatin1String("position_ms")).toInteger(), 0);
+    QCOMPARE(stored(film).value(QLatin1String("position_ms")).toInteger(), 0);
+    QCOMPARE(stored(film).value(QLatin1String("watched")).toBool(), false);
+
+    // A title with no progress here at the clear: the phone's place in it
+    // from before the clear is stored as the clear, not as 40 minutes.
+    QVERIFY(stored(odd).isEmpty());
+    const QJsonObject unseen = put(odd, 40 * 60 * 1000, earlier.addSecs(120));
+    QCOMPARE(unseen.value(QLatin1String("applied")).toArray(), QJsonArray{odd});
+    const QJsonObject cleared = stored(odd);
+    QCOMPARE(cleared.value(QLatin1String("position_ms")).toInteger(), 0);
+    QCOMPARE(cleared.value(QLatin1String("watched")).toBool(), false);
+    QVERIFY(QDateTime::fromString(cleared.value(QLatin1String("updated_at")).toString(), Qt::ISODateWithMs)
+            >= clearing);
+
+    QTest::qWait(10);
+    QCOMPARE(put(film, 50 * 60 * 1000, QDateTime::currentDateTimeUtc()).value(QLatin1String("applied")).toArray().size(), 1);
+    QCOMPARE(stored(film).value(QLatin1String("position_ms")).toInteger(), 50 * 60 * 1000);
 }
 
 void TestMediaServer::anUnavailableRootKeepsItsTitlesButServesNothing()

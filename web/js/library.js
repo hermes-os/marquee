@@ -142,14 +142,16 @@ export function nextEpisode(snapshot, level, title) {
 }
 
 // The episode a show's Play button starts: the one in progress, else the one
-// after the last watched, else the first.
+// after the last watched, else the first. An entry at zero that is not watched
+// (Mark Unwatched, a cleared history) is no progress.
 export function upNext(snapshot, level, showId, progress) {
   const list = episodesOf(snapshot, level, showId);
   if (list.length === 0) return null;
   let latest = null;
   for (const episode of list) {
     const entry = progress[episode.id];
-    if (entry && (!latest || String(entry.updated_at) > String(latest.entry.updated_at))) {
+    if (!entry || (!entry.watched && !(entry.position_ms > 0))) continue;
+    if (!latest || String(entry.updated_at) > String(latest.entry.updated_at)) {
       latest = { episode, entry };
     }
   }
