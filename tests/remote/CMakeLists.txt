@@ -25,6 +25,14 @@ marquee_add_test(tst_remote_shell
 target_link_libraries(tst_remote_shell PRIVATE marquee_server Qt6::Network)
 set_tests_properties(tst_remote_shell PROPERTIES TIMEOUT 300)
 
+# A server's stream and subtitles through libmpv: the granted token reaches
+# the server only, and a redirect is not followed. Audio only; no window.
+marquee_add_test(tst_remote_stream
+    tst_remote_stream.cpp
+    MockMediaApi.hpp
+)
+target_link_libraries(tst_remote_stream PRIVATE marquee_server Qt6::Network)
+
 # Settings' Media Servers section, driven by keys.
 marquee_add_test(tst_remote_settings
     tst_remote_settings.cpp

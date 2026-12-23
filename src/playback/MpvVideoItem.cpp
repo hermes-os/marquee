@@ -258,6 +258,16 @@ MpvVideoItem::MpvVideoItem(QQuickItem *parent)
     mpv_set_option_string(core, "scale", "bilinear");
     mpv_set_option_string(core, "cscale", "bilinear");
     mpv_set_option_string(core, "dscale", "bilinear");
+    // A media server's stream and subtitles carry its token as a header
+    // (applyHttpHeaders), and FFmpeg sends the header to every host a
+    // redirect names. A tunnel's sign-in, a captive portal or a proxy that
+    // answers with a redirect would get the token, so the player follows
+    // none, as the API client follows none (`remote::ApiClient`). A libmpv
+    // built with libcurl opens http(s) through curl instead, which keeps its
+    // own limit; one built without it has no such option and refuses it. An
+    // FFmpeg without `max_redirects` ignores it and follows as before.
+    mpv_set_option_string(core, "stream-lavf-o", "max_redirects=0");
+    mpv_set_option_string(core, "curl-max-redirects", "0");
 
     const int initialized = mpv_initialize(core);
     if (initialized < 0) {

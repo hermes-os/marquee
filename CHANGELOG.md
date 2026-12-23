@@ -6,6 +6,11 @@ intermediate version bump.
 
 ## [Unreleased]
 
+- The player no longer follows a redirect on a media server's stream or
+  subtitles. It sent the server's token along, so a tunnel's sign-in page, a
+  captive portal or a proxy that answered with a redirect to another host got
+  the token, which works as the device's pairing. Such a stream now fails to
+  open, and such a subtitle is left out.
 - A media server's title on a drive that the server cannot read stays listed,
   and Home names the server. Play says at once that the drive is offline, and
   so does Next Episode when it comes to such a title; Play Something picks
