@@ -4,6 +4,13 @@
 // a tunnel's sign-in, a captive portal or a proxy that answers with one never
 // gets the token.
 //
+// libmpv opens http(s) through libcurl when it is built with it, as Arch's
+// mpv 0.42 is, and through FFmpeg otherwise, so which of the player's two
+// redirect options this proves depends on the libmpv it runs against:
+// `curl-max-redirects` on Arch, `stream-lavf-o`'s `max_redirects` on one
+// without libcurl. Either alone, on the libmpv that uses the other, lets the
+// redirect through and fails the redirect cases.
+//
 // Audio only: the offscreen platform has no render context for libmpv, so
 // the video track is off and the context's arrival is delivered by hand, as
 // in tst_player_tracks.

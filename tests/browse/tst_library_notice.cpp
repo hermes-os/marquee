@@ -13,12 +13,13 @@
 
 #include "app/AppPaths.hpp"
 
-// Home's LibraryNotice at narrow widths, with all three of its parts (missing
-// folders, unreachable servers, a server's offline drive) and many names.
-// Nothing in it may reach past its right edge, every heading and hint reads
-// whole (a path or a name may elide in its middle), and its height follows
-// its wrapped text. The shipped module's component is loaded, as Home loads
-// it. A screenshot of each width goes to MARQUEE_TEST_SHOTS when it is set.
+// Home's LibraryNotice at narrow widths, with all four of its parts (missing
+// folders, unreachable servers, a server's offline drive, servers that need
+// attention) and many names. Nothing in it may reach past its right edge;
+// every heading, hint and line of a server that needs attention reads whole
+// (a path or a name may elide in its middle); and its height follows its
+// wrapped text. The shipped module's component is loaded, as Home loads it.
+// A screenshot of each width goes to MARQUEE_TEST_SHOTS when it is set.
 class LibraryNoticeTest final : public QObject
 {
     Q_OBJECT
@@ -59,6 +60,9 @@ class LibraryNoticeTest final : public QObject
                 "                \"/home/alex/Videos/Concerts\", \"/home/alex/Videos/Kids\"]\n"
                 "        servers: [\"Living Room Server With A Long Name\", \"Den\"]\n"
                 "        drives: [\"Attic Tape Machine\", \"Den\", \"Office\", \"Garage\"]\n"
+                "        attention: [\"Porch: The server no longer accepts this device. Pair it again.\",\n"
+                "                    \"Loft: The address redirects elsewhere (302), and Marquee does not "
+                "follow it. Check the server's address, and any sign-in in front of it.\"]\n"
                 "    }\n"
                 "}\n")
                 .arg(width)
@@ -106,6 +110,7 @@ private slots:
 
         int titles = 0;
         int hints = 0;
+        int wrappedLines = 0;
         qreal bottom = 0;
         QStringList problems;
         walk(notice, [&](QQuickItem *item) {
@@ -132,6 +137,17 @@ private slots:
             }
             bottom = qMax(bottom, box.bottom());
             const QString name = item->objectName();
+            // A line that wraps (a server that needs attention) says what to
+            // put right, so all of it shows.
+            if (name == QLatin1String("libraryNoticePath")
+                && item->property("wrapMode").toInt() != 0) {
+                ++wrappedLines;
+                if (item->property("truncated").toBool()
+                    || item->implicitHeight() > item->height() + 0.5) {
+                    problems.push_back(QStringLiteral("line \"%1\" is cut")
+                                           .arg(item->property("text").toString()));
+                }
+            }
             if (name == QLatin1String("libraryNoticeTitle")
                 || name == QLatin1String("libraryNoticeHint")
                 || name == QLatin1String("libraryNoticeMore")) {
@@ -144,8 +160,9 @@ private slots:
             }
         });
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join(QStringLiteral("; "))));
-        QCOMPARE(titles, 3);
-        QCOMPARE(hints, 3);
+        QCOMPARE(titles, 4);
+        QCOMPARE(hints, 4);
+        QCOMPARE(wrappedLines, 2);
         // The wrapped text is inside the notice, not under the next row.
         QVERIFY2(bottom <= notice->height() + 0.5,
                  qPrintable(QStringLiteral("content ends at %1, notice at %2")
